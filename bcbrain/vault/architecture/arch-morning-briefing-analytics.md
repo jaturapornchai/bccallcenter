@@ -19,7 +19,7 @@ Engine ใน `morning_briefing.go:227-1065` คิวรีข้อมูล�
 | `AR_OVERDUE` | ลูกหนี้ค้างชำระ (`ic_trans` `trans_flag = 44`) ที่ `COALESCE(due_date, credit_date, doc_date) <= asOfDate` |
 | `AUTO_BILL` | บิลขายเชื่อคงค้างที่พร้อมนำไปออกใบวางบิลรวมอัตโนมัติ |
 | `AP_DUE` | เจ้าหนี้ (`trans_flag = 12`) ที่ครบกำหนดภายใน 7 วันข้างหน้าหรือเลยกำหนดแล้ว |
-| `CHEQUE_DUE` | เช็ครับ/จ่ายใน `cb_chq_list` ที่ `status NOT IN (2, 7, 8)` และ `chq_due_date <= asOfDate + 7 days` |
+| `CHEQUE_DUE` | เช็ครับ/จ่ายใน `cb_chq_list` ที่ `status NOT IN (2, 4, 7, 8)` และ `chq_due_date <= asOfDate + 7 days` |
 | `LOW_STOCK` | สินค้าคงเหลือต่ำกว่าจุดสั่งซื้อจาก `ic_inventory` / `ic_inventory_detail` (`purchase_point` / `minimum_qty`) |
 | `PENDING_APPROVAL` | ใบขอซื้อ (`trans_flag = 2`) และใบสั่งซื้อ (`trans_flag = 6`) รออนุมัติ + สลิปโอนเงินที่ลูกค้าอัปโหลดผ่านลิงก์วางบิลสาธารณะใน `ar_public_bill_link` (`status = 'SLIP_SUBMITTED'`) |
 

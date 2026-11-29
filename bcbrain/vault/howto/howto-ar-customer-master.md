@@ -20,6 +20,8 @@ sources:
   - frontend/account/master/CustomerScreen.tsx:260-560
   - frontend/account/master/CustomerScreen.tsx:1500-1810
   - frontend/account/master/CustomerDetailScreen.tsx:1-200
+  - frontend/account/master/CustomerScreen.tsx:845-870
+  - frontend/shared/ui/SaveToast.tsx:22-30
   - frontend/account/master/partyPersonName.ts:1-32
   - frontend/src/config/schemas/icMasterSchemas.ts:65-115
   - backend/internal/application/process/bcMenu.json:835-975
@@ -91,3 +93,6 @@ sources:
 
 **ถาม: หากกรอกเลขประจำตัวผู้เสียภาษี 13 หลักหรือเลขสาขา 5 หลักผิด ระบบจะช่วยตรวจสอบให้ไหม?**
 ตอบ: ตรวจสอบให้อัตโนมัติครับ หากไม่ครบ 13 หลัก หรือซ้ำกับลูกค้ารหัสอื่น ระบบจะแจ้งเตือนทันที และหากเลือกเป็น **สาขา** ระบบจะบังคับระบุรหัสสาขาเป็นตัวเลข 5 หลักและต้องไม่ใช่ 00000
+
+**ถาม: บันทึกลูกหนี้เสร็จแล้วหน้าจอเป็นอย่างไรต่อ ต้องกดเพิ่มใหม่เองไหม?**
+ตอบ: ถ้าผู้ใช้มีสิทธิ์เพิ่มข้อมูล พอบันทึกเสร็จหน้าจอจะเปิดหน้าว่างพร้อมเพิ่มลูกหนี้รายถัดไปทันที และมีข้อความแจ้งมุมจอว่า "บันทึกข้อมูลลูกหนี้สำเร็จ" โดยไม่ต้องกดปุ่มรับทราบครับ

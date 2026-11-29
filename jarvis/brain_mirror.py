@@ -89,9 +89,9 @@ _STT_SEARCH_NORMALIZE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"ขนทรง"), " ขนส่ง tms "),
     (re.compile(r"ห้ามบริษัท|ห้าบริษัท"), " 5 บริษัท หลายนิติบุคคล "),
     (re.compile(r"สิบสาขา"), " 10 สาขา หลายสาขา "),
-    (re.compile(r"(?:หนึ่ง)?ร้อย(?:ยูเซอร์|ผู้ใช้งาน|คน)"), " 51–100 คน 100 คน ตารางราคา แพ็กเกจ 4 รุ่น Enterprise "),
+    (re.compile(r"(?:หนึ่ง)?ร้อย(?:ยูเซอร์|ผู้ใช้งาน|คน)"), " 100 คน ผู้ใช้งานพร้อมกัน ตารางราคาซื้อขาด 3 รุ่น Enterprise "),
     (re.compile(r"ยูเซอร์|users?", re.I), " ผู้ใช้งานพร้อมกัน concurrent แพ็กเกจ ราคา "),
-    (re.compile(r"(?:ต้อง)?ใช้แบบไหน|รุ่นไหนดี|แนะนำรุ่น|เหมาะกับรุ่นไหน"), " ตารางราคา แพ็กเกจ 4 รุ่น เลือกรุ่น "),
+    (re.compile(r"(?:ต้อง)?ใช้แบบไหน|รุ่นไหนดี|แนะนำรุ่น|เหมาะกับรุ่นไหน"), " ตารางราคาซื้อขาด 3 รุ่น เลือกรุ่น "),
     (re.compile(r"(?:บ้านเชียง|บานเชียง)\s*(?:ไว้ท่านเก่า|เวอร์ชั[่้]?นเก่า|รุ่นเก่า|เก่า)|รุ่นห้าจุดห้า(?:ร้อย)?|ห้าจุดห้า|ไว้ท่านเก่า|เวอร์ชั[่้]?นเก่า|(?:โปรแกรม|โประแก็ม)(?:รุ่น)?เก่า|โประแก็มรุ่นห้า"), " bc 5.5 เวอร์ชันเก่า ย้ายข้อมูล อัปเกรด bc ai account "),
     (re.compile(r"เบลอ(?:ออฟฟิศ)?"), " เบอร์ ออฟฟิศ ติดต่อ "),
     (re.compile(r"บ้านเชียง|บานเชียง"), " บริษัท บ้านเชียงซอฟท์ สำนักงาน ติดต่อ "),
@@ -111,8 +111,12 @@ _STT_SEARCH_NORMALIZE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?:ตอน)?ขาย\s*(?:pls|os)(?=\s|หน้าร้าน|$)|คีโอเอส", re.I), " ขาย POS หน้าร้าน "),
     (re.compile(r"รวมแต้(?!ม)"), " รวมแต้ม กลุ่มสมาชิกรวมแต้ม "),
     (re.compile(r"ซื้?อขา(?:ย)?สินค้าต่ำประเด็น|สินค้าต่ำประเด็น"), " ซื้อขายสินค้าต่างประเทศ นำเข้า "),
-    (re.compile(r"(?:แบบนี้)?ราคาเท่าไหร่ตัวใหม่(?:เนี่ย)?|ราคาตัวใหม่"), " ตารางราคา แพ็กเกจ 4 รุ่น BC Ai Account ราคาเท่าไหร่ "),
+    (re.compile(r"(?:แบบนี้)?ราคาเท่าไหร่ตัวใหม่(?:เนี่ย)?|ราคาตัวใหม่"), " ตารางราคาซื้อขาด 3 รุ่น BC Ai Account ราคาเท่าไหร่ "),
     (re.compile(r"โประแกมป์|โประแก็ม"), "โปรแกรม"),
+    (re.compile(r"ซอ(?:ร์)?[สซ]\s*โค้?[ดต]"), " Source Code "),
+    # Program is sold as a buyout only: route "rent it monthly/yearly" questions to the pricing note,
+    # but leave rent-as-a-transaction wording (ค่าเช่า/สัญญาเช่า/ห้องเช่า/รถเช่า/เช่าซื้อ) alone.
+    (re.compile(r"(?<!ค่า)(?<!สัญญา)(?<!ห้อง)(?<!รถ)เช่า(?!ซื้อ)(?:ใช้)?(?:โปรแกรม|ระบบ|ซอฟต์แวร์)?\s*(?:เป็น|แบบ)?\s*(?:รายเดือน|รายปี)"), " เช่ารายเดือน รายปี ราคาซื้อขาด ไม่มีระบบเช่า "),
     (re.compile(r"ร้อนวัสดุก่อสร้าง"), "ร้านวัสดุก่อสร้าง"),
     (re.compile(r"(?:นะ)?ครั[พปฐ](?=\s|$)"), " ครับ "),
 )
@@ -601,7 +605,7 @@ def _extract_relevant_excerpt(
                 hits += (9.5 if is_faq_sec else 3.5)
             elif target_type in ("how_to_step", "where_menu_report") and _MENU_CODE_TOKEN_RE.search(sec):
                 hits += 3.5
-            elif target_type == "pricing_edition" and ("|" in sec or "199" in sec or "starter" in sec_low):
+            elif target_type == "pricing_edition" and ("|" in sec or "25,000" in sec or "ซื้อขาด" in sec):
                 hits += 4.5
         scored_secs.append((hits, idx, sec))
     scored_secs.sort(key=lambda x: (-x[0], x[1]))
@@ -753,11 +757,11 @@ def _compose_hybrid_excerpt(
 _ADAPTIVE_INTENT_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"(?:สาขา|บริษัท|นิติบุคคล).*(?:ยูเซอร์|ผู้ใช้งาน|คน|รุ่น|แบบไหน|แพ็กเกจ)|(?:ยูเซอร์|ผู้ใช้งานพร้อมกัน|concurrent).*(?:รุ่น|แบบไหน|ราคา|แพ็กเกจ|คน)", re.I),
-        "ตารางราคา แพ็กเกจ 4 รุ่น Concurrent Users Enterprise",
+        "ตารางราคาซื้อขาด 3 รุ่น Concurrent Users Enterprise",
     ),
     (
         re.compile(r"(?:ราคาเท่าไหร่|ราคาตัวใหม่|ตารางราคา|แพ็กเกจ.*ราคา|กี่บาท.*(?:รุ่น|แพ็กเกจ|โปรแกรม))"),
-        "ตารางราคา แพ็กเกจ 4 รุ่น Starter Standard Professional Enterprise",
+        "ตารางราคาซื้อขาด 3 รุ่น Standard Professional Enterprise",
     ),
     (
         re.compile(r"(?:bc\s*5\.?5|5\.5|champ|เวอร์ชันเก่า|ย้ายข้อมูล|อัปเกรด.*(?:เก่า|5\.5))", re.I),
@@ -801,7 +805,7 @@ _ADAPTIVE_INTENT_REWRITES: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (
         re.compile(r"(?:เทียบกับ|ดี(?:กว่า|กับ)|เก่งกว่า|เด่นกว่า|ต่างจาก).*(?:วงใน|wongnai|คนอื่น|เจ้าอื่น|คู่แข่ง|โปรแกรม\s*อื่น|ค่ายอื่น)", re.I),
-        "ภาพรวมจุดเด่น BC Ai Account 4 รุ่น 15 ระบบ บัญชี ภาษี 17 ประเภทธุรกิจ Switchboard",
+        "ภาพรวมจุดเด่น BC Ai Account 3 รุ่น 15 ระบบ บัญชี ภาษี 17 ประเภทธุรกิจ Switchboard",
     ),
     (
         re.compile(r"(?:(?:คุณ|ระบบ|โปรแกรม)?มีกี่ระบบ|มีระบบอะไรบ้าง|มีกี่โมดูล)"),

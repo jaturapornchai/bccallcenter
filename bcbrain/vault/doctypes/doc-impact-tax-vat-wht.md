@@ -9,12 +9,19 @@ aliases:
   - "vat_calc vat_type"
   - "gl_wht_out_tracking 50 ทวิ"
   - "ความต่างคอลัมน์ vat_buy กับ vat_sale"
+  - "เลือกประเภทเงินได้หัก ณ ที่จ่ายแล้วอัตราไม่เปลี่ยน"
+  - "ปีภาษีพิมพ์เป็นพ.ศ.แล้วเก็บเป็นค.ศ."
 sources:
   - "backend/internal/application/process/trans_tax.go:18-349"
   - "backend/internal/application/process/journaltax.go:70-308"
   - "backend/internal/application/process/report_menu_gl_fa.go:1020-1305"
   - "backend/internal/application/process/tax_health.go:120-930"
   - "backend/internal/application/process/rd_tax_export_wht.go:255-560"
+  - "frontend/account/transaction/JournalTaxTabs.tsx:28-66"
+  - "frontend/account/transaction/JournalTaxTabs.tsx:359-372"
+  - "frontend/account/transaction/JournalTaxTabs.tsx:598-608"
+  - "frontend/account/transaction/JournalTaxTabs.tsx:1228-1240"
+  - "frontend/account/transaction/JournalTaxTabs.tsx:1302-1347"
 ---
 
 # ผลกระทบเอกสารต่อภาษีซื้อ-ภาษีขาย (VAT) ภาษีบริการ ม.78/1 และหัก ณ ที่จ่าย (WHT)
@@ -88,6 +95,10 @@ sources:
 | **`gl_wht_list`** | หัวรายการหัก ณ ที่จ่ายต่อใบรับรอง: `doc_no`, `trans_flag`, `doc_date`, `due_date` (วันที่หักภาษี), `cust_code` (รหัสผู้ถูกหัก/ผู้หัก), `tax_doc_no` (เลขที่หนังสือรับรอง), `tax_type` (`0` หรือประเภทแบบ ภ.ง.ด.3 บุคคลธรรมดา vs ภ.ง.ด.53 นิติบุคคล), `base_Result` / `tax_value` (ยอดรวมภาษีหัก ณ ที่จ่าย) |
 | **`gl_wht_list_detail`** | รายละเอียดประเภทเงินได้แต่ละบรรทัด (มาตรา 40(2), 40(4), 3 เตรส ฯลฯ): `doc_no`, `trans_flag`, `line_number`, `description` (ประเภทเงินได้ เช่น ค่าบริการ ค่าเช่า ค่าขนส่ง), `amount` (ฐานเงินได้), `tax_rate` (อัตรา `%` เช่น `1, 2, 3, 5`), `tax_amount` (ภาษีที่หัก), `due_date` |
 | **`gl_wht_out_tracking`** | ตารางติดตามสถานะการขอรับใบรับรอง 50 ทวิ จากลูกค้า (ฝั่ง AR ถูกหัก ณ ที่จ่าย `1153-00`, `rd_tax_export_wht.go:97-120`): เก็บสถานะ `PENDING`, `RECEIVED`, `WAIVED` เลขที่ใบรับรอง และวันที่ได้รับจริง |
+
+### พฤติกรรมหน้าจอแท็บภาษีหัก ณ ที่จ่ายและแท็บภาษีมูลค่าเพิ่ม (`JournalTaxTabs.tsx`)
+- **ช่องประเภทเงินได้ในแท็บภาษีหัก ณ ที่จ่าย**: ตอนแก้ไขเอกสาร ช่องนี้มีปุ่มแว่นขยายคำแนะนำ **"เลือกประเภทเงินได้หัก ณ ที่จ่าย"** เปิดหน้าต่าง **"เลือกประเภทเงินได้หัก ณ ที่จ่าย (ภ.ง.ด.3 / ภ.ง.ด.53)"** มีช่องค้นหา **"ค้นหาประเภทเงินได้..."** และตารางคอลัมน์ **รหัส**, **ประเภทเงินได้**, **อัตรา (%)**, **มาตรา** (รายการในตารางเป็นรายการมาตรฐานที่ฝังในหน้าจอ ไม่ได้อ่านจากฐานข้อมูล) คลิกแถวใดแถวหนึ่งแล้วชื่อประเภทเงินได้ถูกใส่ในบรรทัดนั้น และคำนวณบรรทัดใหม่ อัตราของรายการที่เลือกจะถูกใส่ให้เฉพาะเมื่ออัตราเดิมของบรรทัดเป็น 0 ถ้าบรรทัดมีอัตราอยู่แล้วจะคงอัตราเดิมไว้ (`JournalTaxTabs.tsx:359-372, 1228-1240, 1302-1347`)
+- **ช่องปีภาษีในแถวภาษีมูลค่าเพิ่ม (คอลัมน์ "เดือน/ปีภาษี")**: ช่องปีแสดงตามชนิดปีที่ตั้งไว้ในระบบ (พ.ศ. หรือ ค.ศ.) แต่เก็บเป็น ค.ศ. เสมอ ค่าที่พิมพ์เกิน 2400 ถูกแปลงเป็น ค.ศ. ตอนออกจากช่องหรือกด Enter (`JournalTaxTabs.tsx:28-66, 598-608`)
 
 ### กฎสำคัญในการ Query ข้อมูลภาษีหัก ณ ที่จ่าย (`rd_tax_export_wht.go:257-450`)
 1. **ใช้วันที่หักภาษีด้วย `COALESCE(d.due_date, h.due_date, h.doc_date)`**: เนื่องจากโค้ดยุค C# บางหน้าจอบันทึกวันที่หักภาษีไว้ที่ระดับบรรทัด `gl_wht_list_detail.due_date`

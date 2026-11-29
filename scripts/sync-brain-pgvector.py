@@ -103,7 +103,7 @@ _BENCHMARK_CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("มีระบบรวมงบการเงินหลายบริษัทอัตโนมัติ Consolidation ไหม", "hit", ("faq-system-boundaries-not-supported", "sales-current-limits", "Consolidation")),
     ("ย้ายข้อมูลจาก BC 5.5 หรือ Excel มา BC Ai Account ทำได้ไหม", "hit", ("sales-data-migration", "sales-faq-before-buy", "Excel")),
     # --- 12 Real-Call STT-Noisy & Holistic Context Cases (2026-11-25 cetb1 / 5acje) ---
-    ("เอ่อแล้วถ้าผมมีสิบสาขาห้ามบริษัท หนึ่งร้อยยูเซอร์ต้องใช้แบบไหน", "hit", ("sales-pricing-packages", "Enterprise", "9,990", "51–100")),
+    ("เอ่อแล้วถ้าผมมีสิบสาขาห้ามบริษัท หนึ่งร้อยยูเซอร์ต้องใช้แบบไหน", "hit", ("sales-pricing-packages", "Enterprise", "100,000")),
     ("ผมอยากรู้ว่าโปรแกรมคุณทำโปโมชั่นได้กี่แบบ", "hit", ("howto-pos-hardware-display-promo", "10 รูปแบบ", "โปรโมชัน")),
     ("โปรแกรมไม่มีโปโมชั่นเหรอระบบโป้โมเมชั่นนัดสโนมัติ", "hit", ("howto-pos-hardware-display-promo", "10 รูปแบบ", "โปรโมชัน")),
     ("แล้วคุณมีกี่แบบโปรโมชั่นมี กี่แอบ", "hit", ("howto-pos-hardware-display-promo", "10 รูปแบบ", "โปรโมชัน")),
@@ -116,7 +116,9 @@ _BENCHMARK_CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("แล้วคุณอยู่ที่ไหนบ้าง ที่เชียงใหม่อยู่ไหน", "hit", ("sales-support-implementation-contact", "เชียงใหม่", "แจ้งวัฒนะ")),
     ("แล้วถ้าผมมีหลายสาขาทำยังไงขอพิธีการด้วย บริษัทเดียวแต่มีหลายสาขา", "hit", ("howto-setup-branch-dept", "1007", "สาขา")),
     # --- 14 Real-Call Target-Precision Cases (2026-11-25 t8o1y — verify EXACT fact/number/menu in answer!) ---
-    ("แบบนี้ราคาเท่าไหร่ตัวใหม่เนี่ย", "hit_all", ("199", "499", "999")),
+    ("แบบนี้ราคาเท่าไหร่ตัวใหม่เนี่ย", "hit_all", ("25,000", "50,000", "100,000")),
+    ("โปรแกรมให้เช่าใช้รายเดือนได้ไหมครับ", "hit_all", ("ซื้อขาด", "ไม่มีระบบเช่า")),
+    ("ซื้อแล้วได้ซอร์สโค้ดไหม", "hit_all", ("Source Code", "ไม่มอบ")),
     ("ถ้าผมมีการซื้อสินค้าจากต่างประเทศระบบนี้รองรับไหม", "hit_all", ("2051", "CIF")),
     ("ลงบัญชีลงมัญติเงินผลต่างอัตราแรกเปลี่ยนทำยังไง", "hit_all", ("9021", "อัตราแลกเปลี่ยน")),
     ("การซื้อขายต่างประเทศใช่ไหมซือขาสินค้าต่ำประเด็น", "hit_all", ("2051", "ศุลกากร")),

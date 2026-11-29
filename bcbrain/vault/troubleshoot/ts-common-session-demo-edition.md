@@ -20,9 +20,12 @@ aliases:
   - "แนบไฟล์ PDF หรือรูปภาพในบิลไม่ได้"
   - "ไฟล์แนบถูกเปลี่ยนโดยผู้ใช้อื่น"
   - "ขนาดไฟล์แนบใหญ่เกินกำหนด"
+  - "ขึ้นส่งคำขอถี่เกินกำหนดกรุณารอสักครู่"
 sources:
   - frontend/shared/layout/PersistentWorkspaceHost.tsx:318-362
   - frontend/shared/layout/AdminShell.tsx:86
+  - backend/internal/adapter/inbound/http/middleware/ratelimit.go:15
+  - backend/internal/adapter/inbound/http/router.go:130
   - frontend/account/admin/screens/ChangePasswordScreen.tsx:202
   - backend/internal/adapter/inbound/http/process/edition_guard.go:31-33
   - backend/internal/adapter/inbound/http/process/handler.go:173-197
@@ -81,3 +84,6 @@ sources:
 - [[ts-common-no-permission]] — ปัญหาสิทธิ์การใช้งานและ PDPA Access Denied
 - [[faq-general-support]] — คำถามทั่วไปเรื่องโหมดสาธิตและการเตรียมข้อมูลส่งเจ้าหน้าที่
 - [[ts-overview]] — กลับสารบัญปัญหาที่พบบ่อย
+
+**ถาม: กดทำรายการหลายครั้งติดกันแล้วขึ้น "ส่งคำขอถี่เกินกำหนด กรุณารอสักครู่แล้วลองใหม่" แปลว่าอะไร?**
+ตอบ: แปลว่าในช่วงเวลาสั้นๆ มีการส่งคำขอเข้าระบบถี่เกินที่กำหนดครับ ระบบจำกัดไว้เพื่อป้องกันการใช้งานผิดปกติ ให้รอสักครู่แล้วลองทำรายการใหม่ได้เลย ไม่ต้องรีบกดซ้ำครับ

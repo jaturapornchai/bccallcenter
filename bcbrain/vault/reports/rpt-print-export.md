@@ -17,9 +17,11 @@ aliases:
   - "ตั้งกระดาษแนวนอนหรือกระดาษต่อเนื่อง"
   - "ให้ AI สรุปรายงานบนหน้าจอ"
   - "ขยายความกว้างคอลัมน์รายงาน"
+  - "ซ่อนแถบเงื่อนไขรายงานให้เห็นผลลัพธ์เยอะขึ้น"
 sources:
   - "frontend/account/report/UniversalReportScreen.tsx:250-450"
   - "frontend/account/report/UniversalReportScreen.tsx:1150-1560"
+  - "frontend/account/report/UniversalReportScreen.tsx:1368-1383"
   - "frontend/account/report/GlobalReportPrintModal.tsx:750-1200"
   - "backend/internal/application/process/report_pdf.go:30-1400"
   - "backend/internal/application/process/report_lang_lo.go:1-470"
@@ -55,6 +57,10 @@ sources:
 ## 4. ขอให้ AI ช่วยอ่านวิเคราะห์รายงาน
 
 - บนแถบรายงานมีปุ่มส่งต่อข้อมูลให้ **ผู้ช่วย AI** อ่านและสรุปประเด็นสำคัญจากผลลัพธ์รายงานที่เปิดอยู่ หรือหากต้องการถามคำถามเพิ่มเติมเป็นตารางใหม่ให้ใช้ [[sys-ai-copilot]]
+
+## 5. ซ่อนหรือแสดงแถบเงื่อนไข
+
+- บนแถบเครื่องมือรายงานมีปุ่ม **ซ่อนเงื่อนไข** กดแล้วแถบเงื่อนไขและตั้งค่าหน้ากระดาษจะหุบไป ทำให้มีพื้นที่ดูผลลัพธ์รายงานมากขึ้น และปุ่มจะเปลี่ยนเป็น **แสดงเงื่อนไข** กดอีกครั้งเพื่อเปิดกลับมา
 
 ## คำถามที่ลูกค้ามักถาม
 

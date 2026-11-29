@@ -24,6 +24,12 @@ sources:
   - "frontend/account/transaction/TransExtraTabs.tsx:1010-1036"
   - "frontend/account/transaction/TransItemGrid.tsx:205-225"
   - "frontend/account/transaction/TransItemGrid.tsx:1212-1244"
+  - "backend/internal/application/process/grid_calc.go:115-125"
+  - "backend/internal/application/process/grid_calc.go:186-244"
+  - "backend/internal/application/process/runtime_options.go:325"
+  - "frontend/account/transaction/UniversalTransScreen.tsx:4783-4790"
+  - "frontend/src/config/schemas/erpOption/tab1System.ts:30-39"
+  - "frontend/src/config/schemas/erpOption/tab2Gl.ts:46-55"
 ---
 
 # สูตรคำนวณส่วนลด ภาษีมูลค่าเพิ่ม 4 รูปแบบ (`vat_type`) และความหมาย `inquiry_type`
@@ -56,7 +62,7 @@ sources:
 - `trans_flag IN (16, 317)` (ส่งคืน/ลดหนี้ซื้อ): เปิดเฉพาะ `inquiry_type IN (2, 3)` (รับเงินสดคืน)
 - `trans_flag = 48` (รับคืน/ลดหนี้ขาย): เปิดเฉพาะ `inquiry_type IN (1, 3, 5)` (จ่ายเงินสดคืน)
 - เอกสารอื่นในกลุ่ม (`12, 44, 250, 252, 254, 260, 262, 264, 315`): เปิดเฉพาะ `inquiry_type IN (1, 3)` (เงินสด)
-- หากเลือกประเภทรายการเป็นเงินเชื่อ/เครดิต UI จะปิดแท็บรับ/จ่ายชำระเงิน (`disabled`) สลับออกจากแท็บอัตโนมัติ และแสดงข้อความ `"รายการนี้เลือกประเภทเป็นเงินเชื่อ / เครดิต ระบบปิดการรับ/จ่ายชำระเงิน"`
+- หากเลือกประเภทรายการเป็นเงินเชื่อ/เครดิต UI จะปิดแท็บรับ/จ่ายชำระเงิน (`disabled`) สลับออกจากแท็บอัตโนมัติ และแสดงข้อความ `"รายการนี้เลือกประเภทเป็นเงินเชื่อ / เครดิต ระบบปิดการรับ/จ่ายชำระเงิน"` (ในหน้าแท็บ) ส่วนปุ่มแท็บที่ถูกปิดจะมี tooltip `"รายการเงินเชื่อ/เครดิต ปิดการรับ/จ่ายชำระเงิน"` (`UniversalTransScreen.tsx:4783-4790`); เอกสารนอกกลุ่ม `PAY_INQUIRY_FLAGS` เปิดแท็บเสมอถ้าหน้าจอนั้นมีแท็บชำระเงิน (`isPayTabEnabled` คืน `true`, `transLayouts.ts:490-499`)
 
 ---
 
@@ -78,17 +84,19 @@ $$\text{total\_amount} = \text{total\_after\_vat} + \text{total\_except\_vat} \q
 
 ## 3. สูตรคำนวณส่วนลดหลายชั้น (`discount_word`)
 
-ทั้งช่องส่วนลดรายบรรทัด (`ic_trans_detail.discount`) และส่วนลดท้ายบิล (`ic_trans.discount_word`) รองรับนิพจน์ส่วนลดต่อเนื่องคั่นด้วย `,` หรือ `+` (`transcalc.go`):
+ทั้งช่องส่วนลดรายบรรทัด (`ic_trans_detail.discount`) และส่วนลดท้ายบิล (`ic_trans.discount_word`) รองรับนิพจน์ส่วนลดต่อเนื่อง **คั่นชั้นด้วย `,` เท่านั้น** (ช่องว่างถูกตัดทิ้งก่อนแยก — `discountTokens` ใน `grid_calc.go:186-244`; `+` ไม่ใช่ตัวคั่นชั้น):
 - ตัวเลขตามด้วย `%` = ลดเป็นเปอร์เซ็นต์จากยอดคงเหลือ ณ ชั้นนั้น
 - ตัวเลขไม่มี `%` = ลดเป็นจำนวนเงินบาทตรงๆ
+- `@x` = ลดหน่วยละ `x` คูณจำนวน
+- ชั้นที่ขึ้นต้นด้วย `+` (เช่น `+5` หรือ `+5%`) = **บวกเพิ่ม** (surcharge) แทนการลด
 - **ตัวอย่าง**: ยอดตั้งต้น `1,000.00`, `discount_word = "10%,50"`
   1. ชั้นที่ 1 (`10%`): เหลือ `1,000 - 100 = 900.00`
   2. ชั้นที่ 2 (`50`): เหลือ `900 - 50 = 850.00` → ส่วนลดรวม = `150.00`
 
 ### ตัวเลือกใน `erp_option` ที่มีผลต่อส่วนลด ปัดเศษ และมัดจำ (`transcalc.go` + `numeric.ts`)
 - `item_price_decimal` / `item_amount_decimal`: จำนวนทศนิยมราคาต่อหน่วยและจำนวนเงิน (ค่าเริ่มต้น `2` ตำแหน่ง)
-- `discout_type` *(Default `1`)*: `0 = คิด VAT ก่อนหักส่วนลดท้ายบิล`, `1 = คิด VAT หลังหักส่วนลดท้ายบิล`
-- `discount_vat_type` *(Default `0`)*: การกระจายส่วนลดท้ายบิลเมื่อบิลมีทั้งสินค้ามีภาษี (`valVat`) และยกเว้นภาษี (`valNoVat`):
+- `discout_type` *(Default `1`)*: `0 = คิด VAT ก่อนหักส่วนลดท้ายบิล`, `1 = คิด VAT หลังหักส่วนลดท้ายบิล` (ป้ายหน้าจอ "เงื่อนไขการคำนวณ VAT กรณีมีส่วนลด": "คำนวณ VAT ก่อนหักส่วนลด" / "คำนวณ VAT หลังหักส่วนลด (มาตรฐานภาษีไทย)")
+- `discount_vat_type` *(Default `1`; ค่าที่เก็บไว้ที่ไม่ใช่ `0` อ่านเป็น `1` — `grid_calc.go:115-125`, `runtime_options.go:325`; ป้ายหน้าจอ "การคำนวณภาษีกรณีมีส่วนลดท้ายรายการ" ตัวเลือก "สินค้ามีภาษีก่อน" / "เฉลี่ย")*: การกระจายส่วนลดท้ายบิลเมื่อบิลมีทั้งสินค้ามีภาษี (`valVat`) และยกเว้นภาษี (`valNoVat`):
   - `0` = หักจากสินค้ามีภาษีก่อน หาก `valVat < totalDiscount` จึงนำส่วนลดส่วนที่ล้น (`totalDiscount - valVat`) ไปหักจากสินค้ายกเว้นภาษี (`discNoVat`) โดย **ไม่รวมยอดมัดจำ (`advance`) มาหักข้ามฝั่ง** และในโหมดแยกนอก (`vat_type = 0`, `discount_vat_type IN (0, 1)`) ยอดสุทธิคือ `total_amount = total_value - total_discount - advance + vat_value` (`transcalc.go:159-215`)
   - `1` = เฉลี่ยส่วนลดตามสัดส่วนระหว่างสินค้ามีภาษีและยกเว้นภาษี
 - `round_type` (`0 = C# cascade roundBc`, `1 = RoundHalfUp(v + 0.000001)`) และ `discount_step_round_off` (ปิดการปัดเศษระหว่างขั้นส่วนลดหลายชั้น)

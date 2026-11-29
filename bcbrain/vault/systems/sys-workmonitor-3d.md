@@ -24,6 +24,7 @@ sources:
   - "frontend/workmonitor/EmployeeFraudWarning3DScreen.tsx:99-275"
   - "frontend/workmonitor/EmployeeFraudWarning3DScreen.tsx:708-1050"
   - "frontend/workmonitor/mongoAuditStore.ts:349-1155"
+  - "bcaiwebsite-live/llms.txt:5-24"
 ---
 
 # ศูนย์กำกับจอพนักงานสด 3 มิติ และระบบแจ้งเตือนพฤติกรรมเสี่ยง 3 มิติ
@@ -60,7 +61,7 @@ sources:
 ตอบ: ยังแจ้งเตือนได้ตามปกติครับ หากบริการ AI ภายนอกไม่พร้อมชั่วคราว ระบบจะสลับไปใช้กฎเกณฑ์ตรวจจับภายใน (Hybrid Rule) คำนวณและแจ้งเตือนให้ทันทีโดยไม่หยุดทำงาน
 
 **ถาม: ระบบ Work Monitor และ 3D Warning อยู่ในแพ็กเกจรุ่นไหน?**
-ตอบ: อยู่ในชุดศูนย์บัญชาการ 3 มิติของรุ่น **Enterprise** (เริ่มต้น 999 บาท/เดือน สำหรับ 1–5 คนพร้อมกัน ยังไม่รวม VAT 7% และค่าบริการ AI ภายนอก) ดูเปรียบเทียบรุ่นที่ [[sales-pricing-packages]]
+ตอบ: อยู่ในชุดศูนย์บัญชาการ 3 มิติของรุ่น **Enterprise** (ซื้อขาดเริ่มต้น 100,000 บาท สำหรับ 1–5 คนพร้อมกัน ยังไม่รวม VAT 7% และค่าบริการ AI ภายนอก) ดูเปรียบเทียบรุ่นที่ [[sales-pricing-packages]]
 
 ## คู่มือที่เกี่ยวข้อง
 - สรุปข้อจำกัดปัจจุบันที่ควรรู้: [[sales-current-limits]]

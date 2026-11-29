@@ -15,6 +15,8 @@ aliases:
 sources:
   - frontend/account/master/SupplierScreen.tsx:440-1200
   - frontend/account/master/SupplierDetailScreen.tsx:1-200
+  - frontend/account/master/SupplierScreen.tsx:691-724
+  - frontend/shared/ui/SaveToast.tsx:22-30
   - frontend/account/master/partyPersonName.ts:1-32
   - frontend/src/config/schemas/icMasterSchemas.ts:65-115
   - backend/internal/application/process/bcMenu.json:772-830
@@ -78,3 +80,6 @@ sources:
 
 **ถาม: สามารถแยกจัดกลุ่มเจ้าหนี้และบันทึกที่อยู่จัดส่งของเจ้าหนี้ได้ไหม?**
 ตอบ: ได้ครับ สามารถตั้งประเภท กลุ่มหลัก กลุ่มย่อย และมิติเจ้าหนี้ได้ที่ **เริ่มต้น > ตั้งค่าระบบเจ้าหนี้** (รหัสเมนู **1055-1058**) รวมถึงจัดการ พิมพ์ และนำเข้าที่อยู่จัดส่งเจ้าหนี้ในกลุ่มเมนูทะเบียนเจ้าหนี้ได้เลย
+
+**ถาม: บันทึกเจ้าหนี้เสร็จแล้วหน้าจอเป็นอย่างไรต่อ ต้องกดเพิ่มใหม่เองไหม?**
+ตอบ: ถ้าผู้ใช้มีสิทธิ์เพิ่มข้อมูล พอบันทึกเสร็จหน้าจอจะเปิดหน้าว่างพร้อมเพิ่มเจ้าหนี้รายถัดไปทันที และมีข้อความแจ้งมุมจอว่า "บันทึกข้อมูลเจ้าหนี้สำเร็จ" โดยไม่ต้องกดปุ่มรับทราบครับ

@@ -14,6 +14,9 @@ sources:
   - "backend/internal/application/process/doc_flow.go:19-520"
   - "backend/internal/application/process/doc_flow_graph.go:25-490"
   - "backend/internal/application/process/service.go:821-855"
+  - "backend/internal/application/process/trans_ref_check.go:20-23"
+  - "backend/internal/application/process/trans_ref_import.go:26"
+  - "frontend/account/tabs/transMenuMap.ts:420-435"
 ---
 
 # สายโซ่การอ้างอิงเอกสาร (Document Flow) และสถานะ `used_status` / `doc_success`
@@ -36,7 +39,8 @@ flowchart LR
   PI --> PIU["ตั้งหนี้จากการรับ\nPIU (315)"]
   PI --> PIA["ส่งคืนจากการรับ\nPIA (311)"]
   PU --> PTPA["ลดหนี้ PT (16)\nเพิ่มหนี้ PA (14)"]
-  PIU --> PICD["ลดหนี้ PIC (317)\nเพิ่มหนี้ PID (316)"]
+  PIU --> PID["เพิ่มหนี้ PID (316)"]
+  PIA --> PIC["ลดหนี้ PIC (317)"]
   PO -.-> DEP_AP["จ่ายล่วงหน้า PD (10)\nจ่ายมัดจำ PC (11)"]
   DEP_AP -.->|"cb_trans_detail\ndoc_type 5/6"| PU
   PU --> BILL_AP["ใบรับวางบิล\nDD (213)"]

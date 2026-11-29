@@ -32,7 +32,7 @@ sources:
 ## 1. หน้าหลัก ตารางราคา การทดลองใช้ และบริการ
 
 - [หน้าแรกแพลตฟอร์ม BC Ai Account](https://bcaccount.com/) — ภาพรวม 15 ระบบในพอร์ทัลเดียว
-- [ตารางราคาและคำนวณแพ็กเกจ 4 รุ่น](https://bcaccount.com/pricing) และ [หลักเกณฑ์จัดแพ็กเกจ](https://bcaccount.com/pricing-details) — ดูสรุปใน [[sales-pricing-packages]]
+- [ตารางราคาซื้อขายและคำนวณแพ็กเกจ 3 รุ่น](https://bcaccount.com/pricing) และ [หลักเกณฑ์จัดแพ็กเกจ](https://bcaccount.com/pricing-details) — ดูสรุปใน [[sales-pricing-packages]]
 - [ขอใบเสนอราคาออนไลน์และลงทะเบียนสำนักงานบัญชี Partner](https://bcaccount.com/quotation) — ดู [[sales-accounting-partner]]
 - [ทดลองใช้งานระบบจริงฟรี (Demo)](https://bcaccount.com/free-trial)
 - [สรุปฟีเจอร์ทั้ง 15 ระบบ](https://bcaccount.com/features) และ [ฟีเจอร์ขั้นสูงระดับองค์กร](https://bcaccount.com/advanced-features)
@@ -83,7 +83,7 @@ sources:
 ### การวางระบบบัญชี ผังบัญชี ปิดงวด ลูกหนี้-เจ้าหนี้ และสำนักงานบัญชี (13 บทความ)
 
 - [พื้นฐานบัญชีสำหรับกิจการที่มีสต็อก สมการบัญชี ลงบัญชีคู่ และวงจรบัญชี](https://bcaccount.com/blog/accounting-basics)
-- [วิธีทำงานสำนักงานบัญชีและกลุ่มธุรกิจหลายบริษัทในล็อกอินเดียว พร้อมโครงการ Partner ใช้ฟรี ไม่จำกัด](https://bcaccount.com/blog/accounting-firm-multi-company-workflow)
+- [วิธีทำงานสำนักงานบัญชีและกลุ่มธุรกิจหลายบริษัทในล็อกอินเดียว และโครงการสำนักงานบัญชี Partner (ผ่านอนุมัติใช้ฟรี)](https://bcaccount.com/blog/accounting-firm-multi-company-workflow)
 - [ลงบัญชีอัตโนมัติ บันทึกครั้งเดียว เดบิตเท่าเครดิต](https://bcaccount.com/blog/auto-gl-double-entry)
 - [กระทบยอดเงินฝากธนาคาร (Bank Reconciliation) และคุมทะเบียนเช็ครับ–เช็คจ่ายครบวงจร](https://bcaccount.com/blog/bank-reconciliation-cheque-register-guide)
 - [โปรแกรมบัญชี BC Account สำหรับ SME ไทย ใช้จริงอย่างไร](https://bcaccount.com/blog/bc-account-for-sme)

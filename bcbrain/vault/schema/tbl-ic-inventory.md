@@ -19,6 +19,9 @@ sources:
   - backend/internal/application/process/item_master.go:18-71
   - backend/internal/application/process/report_menu_ic.go:903-918
   - backend/internal/application/process/workflow.go:135-151
+  - frontend/account/master/ItemScreen.tsx:2992-2997
+  - backend/internal/application/process/item_master.go:714-723
+  - backend/internal/application/process/item_master.go:736-810
 ---
 
 # `ic_inventory` — ทะเบียนมาสเตอร์สินค้า วิธีต้นทุน ยอดสะสม และกลุ่มบัญชี
@@ -28,7 +31,7 @@ sources:
 ## Primary Key / Unique Key และ Indexes
 
 - **ไม่มี SQL `PRIMARY KEY`** ใน `02_data_schema.sql` — ใช้ `roworder SERIAL NOT NULL` และ `idx_ic_inventory_code` ON `ic_inventory (code)` (non-unique ใน DDL; ฝั่ง Go บังคับเอกลักษณ์แบบ case-insensitive `UPPER(code)`)
-- **ข้อควรระวังเมื่อสินค้าเดินรายการแล้ว (`item_master.go:34-40`)**: เมื่อสินค้ามีรายการใน `ic_trans_detail` แล้ว คอลัมน์ `unit_type`, `unit_cost`, `unit_standard`, `cost_type` จะถูกล็อกไม่ให้แก้ไขจากหน้าจอสินค้า
+- **ข้อควรระวังเมื่อสินค้าเดินรายการแล้ว (`item_master.go:34-40`)**: เมื่อสินค้ามีรายการใน `ic_trans_detail` แล้ว คอลัมน์ `unit_type`, `unit_cost`, `unit_standard`, `cost_type` จะถูกล็อกไม่ให้แก้ไขจากหน้าจอสินค้า และล็อก `item_type`, `ic_serial_no`, `use_expire` ด้วย (`checkLockedItemHeaderFull`, `item_master.go:736-800`)
 
 ## คอลัมน์สำคัญและการใช้งาน
 
@@ -37,7 +40,7 @@ sources:
 | `code`, `code_old` | `varchar(25)` | รหัสสินค้าหลัก และรหัสอ้างอิงเดิม |
 | `name_1`, `name_2`, `name_eng_1`, `name_eng_2`, `short_name`, `name_market`, `name_for_bill`, `name_for_pos`, `name_for_search` | `varchar(255)` | ชื่อสินค้าหลัก (ไทย), ชื่อรอง, ภาษาอังกฤษ, ชื่อย่อ, ชื่อบนบิล/POS/ค้นหา |
 | `item_type` | `smallint` | ประเภทสินค้า (`report_menu_ic.go:912`): `0` = สินค้าทั่วไป, `1` = สินค้าบริการ (ไม่ทำสต๊อก), `2` = สินค้าให้เช่า, `3` = สินค้าชุด (ไม่ทำสต๊อก — แตกบรรทัดลูก `ic_inventory_set_detail`), `4` = สินค้าฝากขาย, `5` = สูตรการผลิต, `6` = สีผสม *(หมายเหตุ: `service.go:1052,1171` ซิงก์ `item_type` ไปยัง `ic_trans_detail` และข้าม `item_type = 5` ตอน Rebuild ต้นทุน)* |
-| `cost_type` | `smallint` | วิธีคำนวณต้นทุน (`report_menu_ic.go:913`): `0` = ต้นทุนเฉลี่ย (Moving Average), `1` = ต้นทุน LOT FIFO, `2` = ต้นทุน LOT กำหนดเอง (บังคับระบุ Lot ตอนบันทึก), `3` = ต้นทุน FEFO (วันหมดอายุ), `4` = ต้นทุนมาตรฐาน (`ic_standard_cost`), `5` = ต้นทุนแบบพิเศษ 1 |
+| `cost_type` | `smallint` | วิธีคำนวณต้นทุน (`ItemScreen.tsx:2992-2997`): `0` = ต้นทุนเฉลี่ย (Moving Average), `1` = ต้นทุน LOT FIFO, `2` = ต้นทุน LOT กำหนดเอง (บังคับระบุ Lot ตอนบันทึก), `3` = ต้นทุน FEFO (วันหมดอายุ), `4` = ต้นทุนระบุรายชิ้น / Serial Number (บังคับ `ic_serial_no = 1`, `item_master.go:714-723`), `5` = ต้นทุนมาตรฐาน (`ic_standard_cost`) — ป้ายหน้าจอ `ItemScreen.tsx:2992-2997`; ค่า `3` (FEFO) บังคับ `use_expire = 1`; `item_type = 1` ห้ามใช้ค่า `3`/`4` |
 | `unit_type` | `smallint` | รูปแบบหน่วยนับ (`report_menu_ic.go:914`): `0` = หน่วยนับเดี่ยว, `1` = หลายหน่วยนับ, `2` = หน่วยนับขนาน, `3` = หลายหน่วยนับ+หน่วยนับขนาน |
 | `unit_standard`, `unit_cost`, `unit_standard_name` | `varchar(25)`, `varchar(100)` | หน่วยยอดคงเหลือ (หน่วยมาตรฐานฐาน `stand=1/divide=1`), หน่วยต้นทุน, และชื่อหน่วยฐาน |
 | `tax_type` | `smallint` | `0` = สินค้ามี VAT, `1` = สินค้ายกเว้น VAT (ใช้แยกฐานคำนวณใน `ic_trans_detail.tax_type`) |

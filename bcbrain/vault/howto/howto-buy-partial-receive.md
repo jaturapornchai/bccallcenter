@@ -18,6 +18,10 @@ sources:
   - frontend/account/transaction/transLayouts.ts:38-48
   - frontend/account/transaction/transLayouts.ts:135-185
   - backend/internal/application/process/trans_validate.go:292-298
+  - backend/internal/application/process/trans_ref_check.go:20-23
+  - backend/internal/application/process/trans_ref_import.go:26
+  - frontend/account/tabs/transMenuMap.ts:420-435
+  - frontend/account/tabs/transMenuMap.ts:496-511
 ---
 
 # ซื้อสินค้าแบบทะยอยรับ (รับของเข้าคลังก่อน แล้วค่อยตั้งหนี้)
@@ -47,6 +51,8 @@ sources:
 
 ### ขั้นที่ 4 (ถ้ามีภายหลัง) : เพิ่มหนี้ซื้อจากใบตั้งหนี้ / ลดหนี้ซื้อจากใบตั้งหนี้
 - ใช้ปรับปรุงยอดหนี้และภาษีซื้อเมื่อราคาหรือยอดในใบตั้งหนี้ซื้อจากการรับสินค้ามีการเปลี่ยนแปลงภายหลัง
+- หน้าจอ **เพิ่มหนี้ซื้อจากใบตั้งหนี้** ดึงรายการจากเอกสาร **ตั้งหนี้ซื้อจากการรับสินค้า**
+- หน้าจอ **ลดหนี้ซื้อจากใบตั้งหนี้** ดึงรายการจากเอกสาร **ส่งคืนสินค้าจากการรับ (ทะยอยรับ)** ไม่ได้ดึงจากใบตั้งหนี้
 
 ---
 

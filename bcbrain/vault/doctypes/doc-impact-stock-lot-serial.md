@@ -15,6 +15,14 @@ sources:
   - "backend/internal/application/process/service.go:1390-2040"
   - "backend/internal/application/process/stock_cost_engine.go:10-120"
   - "backend/internal/application/process/trans.go:780-1120"
+  - "backend/internal/application/process/trans_save_rules.go:220-230"
+  - "backend/internal/application/process/trans_save_rules.go:337-366"
+  - "backend/internal/application/process/trans_save_rules.go:429-446"
+  - "backend/internal/application/process/pos_bill.go:884-890"
+  - "backend/internal/application/process/trans_lot_auto.go:54-66"
+  - "backend/internal/application/process/trans_lot_auto.go:112-140"
+  - "backend/internal/application/process/service.go:1683-1790"
+  - "backend/internal/application/process/service.go:1966-1984"
 ---
 
 # ผลกระทบเอกสารต่อสต็อก ต้นทุนถัวเฉลี่ย/FIFO คู่แฝดโอนคลัง `72`→`70` และ Lot/Serial
@@ -92,3 +100,7 @@ ORDER BY
 
 - สินค้าที่เปิดคุม Lot หรือวันหมดอายุ จะบันทึกรายการเคลื่อนไหวล็อตควบคู่กับ `ic_trans_detail` (อ้าง `doc_no`, `trans_flag`, `item_code`, `wh_code`, `shelf_code`)
 - สินค้าที่เปิดคุม Serial Number (เช่น มือถือ เครื่องใช้ไฟฟ้า อุปกรณ์ไอที) จะผูกหมายเลข Serial รายชิ้นเข้ากับเอกสารรับเข้า (`12, 54, 60, 66, 48`) และเปลี่ยนสถานะเมื่อตัดจ่ายออก (`44, 16, 56, 68`) เพื่อป้องกันการขาย Serial ซ้ำ
+- กฎตอนบันทึก (`trans_save_rules.go` `lotMessage`): สินค้า `cost_type = 4` หรือ `serial_no = 1` ต้องมี Serial และจำนวน Serial ต้องเท่ากับจำนวนฐาน (ข้อความ "รหัสสินค้า … จำนวนหมายเลข Serial (…) ไม่ตรงกับจำนวนสินค้า (…)"); `cost_type = 2` ต้องมีเลข LOT; สินค้า FEFO (`cost_type = 3`) ต้องมี `date_expire` ในเอกสารกลุ่ม `expireCheckFlags` (ข้อความ "กรุณาระบุวันหมดอายุสำหรับสินค้า FEFO …")
+- เอกสารจ่ายออก `outboundSerialFlags` (`44, 46, 56, 66, 68, 72, 16, 311`; `66` นับเฉพาะแถว qty < 0) เรียก `checkOutboundSerialStock` ปฏิเสธ Serial ที่ไม่มีคงเหลือในคลังนั้น ("Serial Number … ของสินค้า … ไม่มีคงเหลือในคลัง …") หรือคงเหลือไม่พอ ("… คงเหลือไม่พอตัดในคลัง … (คงเหลือ … ต้องการตัด …)"); POS (`pos_bill.go`) ใช้ข้อความและ SQL เดียวกัน
+- ตัดล็อตอัตโนมัติ `autoLots` (`trans_lot_auto.go`) ทำเฉพาะ `44` ที่เป็นเอกสารใหม่และแถวที่ยังไม่มี `lot_number_1`: FEFO (`cost_type = 3`) แบ่งล็อตเสมอเรียงตาม `date_expire` ใกล้สุดก่อน (ว่างไว้ท้าย) ส่วน `cost_type = 2` แบ่งเมื่อ `erp_option.find_lot_auto = 1` เท่านั้น; ยอดคงเหลือต่อล็อตนับถึง `doc_date` ของเอกสาร
+- `RebuildStock` (`service.go`) เก็บ `lot_number`, `mfd_date`, `date_expire`, `mfn_name` ของสินค้า `cost_type` 1–4 จากแถวเดิมมาเติมเมื่อแถวที่คำนวณใหม่ยังว่าง และผูก Serial เดิมกลับให้สินค้า `cost_type = 4`; จับคู่รหัสสินค้าด้วย `UPPER(code)` ไม่สนตัวพิมพ์

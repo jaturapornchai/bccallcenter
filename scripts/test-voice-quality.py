@@ -473,7 +473,7 @@ def test_callback_restraint_qa_cache_fast_chat_and_batch():
         assert not qc.store("ดูดวงดูโด่งได้ไหม", ["เรื่องดูดวงนี่ผมไม่มีข้อมูลยืนยันครับ"])
         assert qc.store(
             "โปรแกรม BC Ai Account มีกี่รุ่นครับ",
-            ["มี 4 รุ่น ได้แก่ Starter ฟรีศูนย์บาท และรุ่น Mini Standard Pro ครับ"],
+            ["มี 3 รุ่น ได้แก่ Standard Professional และ Enterprise ครับ"],
         )
         assert len(qc._entries) == 1
 
@@ -1157,7 +1157,7 @@ def test_context_understanding_and_adaptive_search():
 
     # 1. Holistic sizing query (10 branches, 5 companies [STT: ห้ามบริษัท], 100 users) must retrieve pricing table + Enterprise
     qa_size = brain.quick_answer("เอ่อแล้วถ้าผมมีสิบสาขาห้ามบริษัท หนึ่งร้อยยูเซอร์ต้องใช้แบบไหน", audience="user", mode="ultra")
-    assert "🛑" not in qa_size and "Enterprise" in qa_size and ("9,990" in qa_size or "51–100" in qa_size), f"sizing miss: {qa_size[:300]}"
+    assert "🛑" not in qa_size and "Enterprise" in qa_size and "100,000" in qa_size, f"sizing miss: {qa_size[:300]}"
 
     # 2. STT-corrupted promotion queries ("โปโมชั่น", "โป้โมเมชั่นนัดสโนมัติ") must hit 10-type promotion note
     for q in ("ผมอยากรู้ว่าโปรแกรมคุณทำโปโมชั่นได้กี่แบบ", "โปรแกรมไม่มีโปโมชั่นเหรอระบบโป้โมเมชั่นนัดสโนมัติ"):
@@ -1249,7 +1249,7 @@ def test_target_precision_and_t8o1y_fixes():
     brain = bm.BrainVaultMirror(vault_dir=C.LOCAL_BRAIN_DIR, enable_pgvector=True)
     brain.load_from_dir(C.LOCAL_BRAIN_DIR, force=True, sync_pgvector=False)
     checks = [
-        ("แบบนี้ราคาเท่าไหร่ตัวใหม่เนี่ย", ("199", "499", "999")),
+        ("แบบนี้ราคาเท่าไหร่ตัวใหม่เนี่ย", ("25,000", "50,000", "100,000")),
         ("ถ้าผมมีการซื้อสินค้าจากต่างประเทศระบบนี้รองรับไหม", ("2051", "CIF")),
         ("ลงบัญชีลงมัญติเงินผลต่างอัตราแรกเปลี่ยนทำยังไง", ("9021", "อัตราแลกเปลี่ยน")),
         ("แล้วมีระบบแต้มแบบครอบครัวไหมลูกค้าหลายคนแต่รวมแต้", ("กลุ่มสมาชิกรวมแต้ม", "กองกลาง")),

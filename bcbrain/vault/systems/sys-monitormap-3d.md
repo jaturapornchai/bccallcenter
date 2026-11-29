@@ -21,6 +21,7 @@ sources:
   - "frontend/monitormap/ThailandMonitorMapScreen.tsx:994-1075"
   - "frontend/monitormap/ThailandMonitorMapScreen.tsx:2026-2100"
   - "backend/internal/adapter/inbound/http/monitormap/handler.go:114-510"
+  - "bcaiwebsite-live/llms.txt:5-24"
 ---
 
 # แผนที่บัญชาการ 3 มิติทั่วประเทศ (3D Monitor TV)
@@ -49,7 +50,7 @@ sources:
 ตอบ: หน้าจอนี้เน้นแสดงภาพรวมเชิงบริหารและการจำลองบนจอทีวีครับ หากต้องการจัดเที่ยวรถจริง ดูสถานะรายบิล และตรวจรูปถ่ายหลักฐานส่งมอบ e-POD ให้ใช้งานควบคู่กับหน้าจอหลักของ [[sys-tms-transport]] ครับ
 
 **ถาม: แผนที่ 3 มิติเปิดใช้งานได้ในแพ็กเกจรุ่นไหน?**
-ตอบ: ศูนย์บัญชาการ 3 มิติ (รวม 3D Monitor TV, 3D Work Monitor และ 3D Warning 7 แผนก) เปิดใช้งานในรุ่น **Enterprise** (เริ่มต้น 999 บาท/เดือน สำหรับ 1–5 คนพร้อมกัน ยังไม่รวม VAT 7% และค่า AI ภายนอก) ดูรายละเอียดรุ่นที่ [[sales-pricing-packages]]
+ตอบ: ศูนย์บัญชาการ 3 มิติ (รวม 3D Monitor TV, 3D Work Monitor และ 3D Warning 7 แผนก) เปิดใช้งานในรุ่น **Enterprise** (ซื้อขาดเริ่มต้น 100,000 บาท สำหรับ 1–5 คนพร้อมกัน ยังไม่รวม VAT 7% และค่า AI ภายนอก) ดูรายละเอียดรุ่นที่ [[sales-pricing-packages]]
 
 **ถาม: กรองดูเฉพาะข้อมูลคลังสินค้าหรือการเงินบนแผนที่ได้ไหม?**
 ตอบ: ได้ครับ แถบด้านซ้ายให้สลับมุมมองได้ 4 กลุ่ม คือ ทั้งหมด, การเงิน (Finance), โลจิสติกส์ (Logistics) และคลังสินค้า (Warehouse) พร้อมแถบแจ้งเตือนด่วนด้านขวาครับ
