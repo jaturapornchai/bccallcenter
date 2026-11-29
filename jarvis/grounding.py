@@ -106,7 +106,28 @@ def numbers(text):
 def unsourced(text, known):
     """Numbers in text that no source has. A rounded 3,931 for a sourced 3,931.43 still counts as sourced."""
     # ponytail: exact match only; converted years (2026 -> 2569) or sums the boss works out are cut too, by design
-    return {n for n in numbers(text) if n not in known and not any(k.split(".")[0] == n for k in known)}
+    bad = {n for n in numbers(text) if n not in known and not any(k.split(".")[0] == n for k in known)}
+    return bad - vat_figures(known) if bad else bad
+
+
+VAT_RATE = Decimal("0.07")
+
+
+def vat_figures(known):
+    """VAT 7% and price+VAT of each sourced amount, only when a source states the 7 rate.
+    ลุงจืด 2026-11-29 อนุญาต VAT: call 1795952133879 cut 1,750 and 26,750 for a sourced 25,000 twice, the caller never heard the tax."""
+    if "7#" not in known:  # the rate as a percent, not a bare 7 (7 days)
+        return set()
+    out = set()
+    for k in known:
+        try:
+            base = Decimal(k)
+        except ArithmeticError:
+            continue
+        if base >= 100:  # a price, not a rate or a count
+            for v in (base * VAT_RATE, base * (1 + VAT_RATE)):
+                out.add(str(v.quantize(Decimal("1"))) if v == v.to_integral_value() else str(v.normalize()))
+    return out
 
 
 def note_sections(note, question):
