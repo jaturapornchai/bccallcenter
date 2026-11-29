@@ -100,7 +100,8 @@ flowchart LR
 - `scripts/dev-on-the-fly-scan.mjs` — สแกนสายใหม่ที่อัดเสียงไว้ (`data/recordings/*.wav`), กันรีวิวซ้อนกันด้วย lock (`--lock`), ดึง log ของ J.A.R.V.I.S ในช่วงเวลาของสาย โดยตัดบรรทัดไล่ที่อยู่เครือข่าย (ICE) ออกให้เหลือเฉพาะบทสนทนา (`--jarvis-log`), ตรวจสายว่างก่อน Deploy (`--check-idle`) และบันทึกผลรีวิว (`--mark-done`) สำหรับรอบพัฒนาตัวเองอัตโนมัติทุก **4 ชั่วโมง** (งานตั้งเวลา `yalecom-dev-on-the-fly` ในแอป Claude Desktop — ขั้นตอนทั้งหมดอยู่ที่ [docs/dev-on-the-fly.md](docs/dev-on-the-fly.md))
 - `docs/brain-wishlist.md` — รายการ Markdown ค้างหัวข้อที่พบจากสายจริงของลูกค้าและต้องการให้ลุงจืดเพิ่มข้อมูลเข้า **BC Brain (สมอง)** (อัปเดตในรอบพัฒนาตัวเองทุก 4 ชม. พร้อมปิดบังข้อมูลส่วนตัวลูกค้า 100%)
 - `scripts/wav-analyze.mjs` + `scripts/wav-transcribe.py` — วิเคราะห์ไฟล์เสียงสองช่องของแต่ละสาย: เวลาที่ AI ใช้ตอบ, การพูดแทรก/พูดทับ, ช่วงเงียบ, ระดับเสียง และถอดเสียงซ้ำแยกช่องด้วย Whisper large-v3-turbo พร้อมภาษาที่ตรวจพบ
-- `scripts/restart-services.ps1` — รีสตาร์ท J.A.R.V.I.S / production server แบบเบื้องหลังเฉพาะเมื่อไม่มีสายค้าง แล้วตรวจว่าเว็บตอบ 200 (log อยู่ที่ `data/logs/server.log` และ `jarvis/logs/voice_agent.log`)
+- `scripts/restart-services.ps1` — รีสตาร์ท J.A.R.V.I.S / production server แบบเบื้องหลังเฉพาะเมื่อไม่มีสายค้าง ดูแล Reverse SSH Tunnel ของเว็บสาธารณะให้เปิดอยู่และต่อใหม่เองเมื่อหลุด (`-Target tunnel` = ตรวจ/เปิดเฉพาะ tunnel) แล้วตรวจว่าเว็บตอบ 200 (log อยู่ที่ `data/logs/server.log` และ `jarvis/logs/voice_agent.log`)
+- `scripts/autostart.ps1` — เปิดระบบเองหลังเข้า Windows ผ่าน Scheduled Task `BC Call Center Autostart`: รอ PostgreSQL ของสมอง BC และ Ollama พร้อม แล้วเปิดเฉพาะบริการที่ยังไม่ทำงาน (server / J.A.R.V.I.S / tunnel) บันทึกผลรอบละบรรทัดที่ `data/logs/autostart.log`
 - `livekit-voice-ai/` — ชุดสถาปัตยกรรม **Full-Duplex LiveKit Server + LiveKit SIP + LiveKit Agents (Python v1.x)** (Inbound-Only + Asterisk PJSIP Registrar + Multi-Language STT/LLM + DTMF Fast-Path + SIP REFER Transfer + Thai Normalizer) ดูรายละเอียดเพิ่มเติมที่ [livekit-voice-ai/README.md](livekit-voice-ai/README.md)
 
 ---
@@ -131,6 +132,7 @@ flowchart LR
 | `BRAIN_PG_DB` / `BRAIN_PG_USER` / `BRAIN_PG_PASSWORD` | ชื่อฐานข้อมูล, ผู้ใช้ และรหัสผ่านของ `bccallcenter-pg` (เก็บใน `.env.local` เท่านั้น) |
 | `BRAIN_PG_ENABLED` | เปิด/ปิด Hybrid Vector Search (`true` / `false`; fail-soft ไปใช้ BM25 ใน RAM อัตโนมัติหากปิด) |
 | `BRAIN_EMBED_URL` / `BRAIN_EMBED_MODEL` | Endpoint และโมเดล Embedding ของ Ollama โลคอล (`http://127.0.0.1:11434/api/embed`, `bge-m3:latest`) |
+| `PUBLIC_SITE_SSH` | ปลายทาง SSH (`user@host`) ของเครื่องที่รัน Caddy สำหรับ Reverse SSH Tunnel ของเว็บสาธารณะ (พอร์ต `13000` ฝั่งปลายทาง → `3000` ในเครื่องนี้; ต้องเข้าได้ด้วย SSH key โดยไม่ถามรหัส; เว้นว่าง = ไม่เปิด tunnel; เก็บใน `.env.local` เท่านั้น) |
 
 ### 2. ตั้งค่า J.A.R.V.I.S (`jarvis/.env`)
 คัดลอก `jarvis/.env.example` เป็น `jarvis/.env` แล้วใส่ `DEEPSEEK_API_KEY` (และเตรียมโฟลเดอร์โมเดลใน `jarvis/models/`):
@@ -171,6 +173,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-services.ps1
 
 # 6. วิเคราะห์คุณภาพสายจากไฟล์เสียงที่อัดไว้
 node scripts/wav-analyze.mjs <sessionId> --transcribe
+
+# 7. ตั้งให้ระบบเปิดเองหลังเข้า Windows (ทำครั้งเดียว ไม่ต้องใช้สิทธิ์ผู้ดูแล)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1 -Install
 ```
 
 ---
@@ -179,6 +184,7 @@ node scripts/wav-analyze.mjs <sessionId> --transcribe
 - เบราว์เซอร์ต้องกดปุ่ม **เปิดเสียง/ไมค์** 1 ครั้ง (หรือกด **รับสายแทน AI**) เพื่อขอสิทธิ์ไมโครโฟนและปลดล็อก Autoplay Policy
 - ไฟล์ความลับและข้อมูล runtime ทั้งหมด (`.env.local`, `jarvis/.env`, `jarvis/models/`, `jarvis/.venv/`, `jarvis/sessions/`, `livekit-voice-ai/.env`, `livekit-voice-ai/asterisk/pjsip.conf`, `data/`) ถูกกันออกจาก Git ผ่าน `.gitignore`
 - ไม่มีรหัสผ่าน, API Key, Public IP หรือเบอร์มือถือส่วนตัวฝังในซอร์สโค้ดหรือภาพหน้าจอที่อยู่ใน Repository
+- ระบบเปิดเองหลัง **เข้าสู่ระบบ Windows** (Scheduled Task แบบ At log on) ไม่ใช่ตั้งแต่เปิดเครื่อง: ถ้าเครื่องรีบูตแล้วค้างที่หน้าล็อกอิน บริการจะยังไม่ขึ้นจนกว่าจะมีการเข้าใช้งาน
 
 ---
 
