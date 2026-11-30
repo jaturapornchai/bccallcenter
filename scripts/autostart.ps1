@@ -8,6 +8,7 @@ after logon. When the wait runs out it starts anyway and the log names the ports
 
 Usage: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\autostart.ps1 [-DependencyTimeoutSec 300]
        powershell -NoProfile -ExecutionPolicy Bypass -File scripts\autostart.ps1 -Install   (register the task)
+The task runs 30 s after logon and again every 5 minutes for 30 minutes, in a console without a window.
 Appends one JSON line per run to data\logs\autostart.log. Exit code = the one from restart-services.ps1.
 #>
 param(
@@ -23,10 +24,16 @@ if ($Install) {
   # A logon trigger for the current user only: it needs neither elevation nor a stored password, and the
   # services start in that user's session exactly as a manual start does.
   $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-  $action = New-ScheduledTaskAction -Execute (Join-Path $PSHOME "powershell.exe") -WorkingDirectory $Root `
-    -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+  # conhost --headless gives the script a console without a window. A windowed PowerShell started by the logon
+  # trigger was ended 3 s after launch with 0xC000013A (console closed), before the script had started anything.
+  $action = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR "System32\conhost.exe") -WorkingDirectory $Root `
+    -Argument "--headless `"$(Join-Path $PSHOME "powershell.exe")`" -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
   $trigger.Delay = "PT30S"
+  # One run at logon is not enough when that run is lost: the trigger repeats for a while, and a run that finds
+  # everything up restarts nothing (it only checks the tunnel).
+  $trigger.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5) `
+    -RepetitionDuration (New-TimeSpan -Minutes 30)).Repetition
   $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
   $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
     -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
