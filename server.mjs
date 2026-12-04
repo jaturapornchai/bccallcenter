@@ -143,13 +143,41 @@ app.prepare().then(async () => {
     }
     const urlPath = (req.url || "").split("?")[0];
 
-    // --- Internal Loopback-Only Idle Check (no PII, blocked from public/proxy requests) ---
+    // --- Internal Loopback-Only Idle & SIP Health Checks (no PII, blocked from public/proxy requests) ---
     if (urlPath === "/api/internal/idle" && req.method === "GET") {
       if (!isDirectLoopback(req)) {
         return sendJson(res, 403, { ok: false, error: "Forbidden" });
       }
       const activeCalls = sip.lines.filter((l) => l.state !== "idle").length;
-      return sendJson(res, 200, { idle: activeCalls === 0, activeCalls });
+      const lastRegAt = sip.trunk?.lastRegisterAt || null;
+      const lastRegMs = lastRegAt ? Date.parse(lastRegAt) : NaN;
+      const registerAgeSec = Number.isFinite(lastRegMs) ? Math.max(0, Math.floor((Date.now() - lastRegMs) / 1000)) : null;
+      return sendJson(res, 200, {
+        idle: activeCalls === 0,
+        activeCalls,
+        trunkStatus: sip.trunk?.status || "unknown",
+        lastRegisterAt: lastRegAt,
+        registerAgeSec,
+        uptimeSec: Math.floor(process.uptime()),
+      });
+    }
+
+    if (urlPath === "/api/internal/sip-reregister" && req.method === "POST") {
+      if (!isDirectLoopback(req)) {
+        return sendJson(res, 403, { ok: false, error: "Forbidden" });
+      }
+      try {
+        await sip.reregister();
+        return sendJson(res, 200, {
+          ok: true,
+          trunkStatus: sip.trunk?.status || "unknown",
+        });
+      } catch (err) {
+        return sendJson(res, 500, {
+          ok: false,
+          error: err?.message || "reregister failed",
+        });
+      }
     }
 
     // --- Auth Endpoints (Google Sign-In + HttpOnly Session Cookie) ---

@@ -245,6 +245,8 @@ try {
 
   const serverSrc = fs.readFileSync(path.join(origCwd, "server.mjs"), "utf8");
   assert.ok(serverSrc.includes("/api/internal/idle") && serverSrc.includes("isDirectLoopback"), "server.mjs must restrict /api/internal/idle to loopback");
+  const reregIdx = serverSrc.indexOf("/api/internal/sip-reregister");
+  assert.ok(reregIdx !== -1 && serverSrc.slice(reregIdx, reregIdx + 250).includes("isDirectLoopback"), "server.mjs must restrict /api/internal/sip-reregister to loopback");
   assert.ok(serverSrc.includes("sanitizeStateForViewer"), "server.mjs must sanitize state for viewer mode");
   assert.ok(serverSrc.includes("if (!line || line.aiActive || sip.activeAudioLine !== lineId) return;"), "server.mjs must mute live RTP on AI calls");
   assert.ok(

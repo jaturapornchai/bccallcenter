@@ -102,6 +102,7 @@ flowchart LR
 - `scripts/wav-analyze.mjs` + `scripts/wav-transcribe.py` — วิเคราะห์ไฟล์เสียงสองช่องของแต่ละสาย: เวลาที่ AI ใช้ตอบ, การพูดแทรก/พูดทับ, ช่วงเงียบ, ระดับเสียง และถอดเสียงซ้ำแยกช่องด้วย Whisper large-v3-turbo พร้อมภาษาที่ตรวจพบ
 - `scripts/restart-services.ps1` — รีสตาร์ท J.A.R.V.I.S / production server แบบเบื้องหลังเฉพาะเมื่อไม่มีสายค้าง ดูแล Reverse SSH Tunnel ของเว็บสาธารณะให้เปิดอยู่และต่อใหม่เองเมื่อหลุด (`-Target tunnel` = ตรวจ/เปิดเฉพาะ tunnel) แล้วตรวจว่าเว็บตอบ 200 (log อยู่ที่ `data/logs/server.log` และ `jarvis/logs/voice_agent.log`)
 - `scripts/autostart.ps1` — เปิดระบบเองหลังเข้า Windows ผ่าน Scheduled Task `BC Call Center Autostart`: รอ PostgreSQL ของสมอง BC และ Ollama พร้อม แล้วเปิดเฉพาะบริการที่ยังไม่ทำงาน (server / J.A.R.V.I.S / tunnel) ทำงานแบบไม่มีหน้าต่าง เริ่ม 30 วินาทีหลังเข้า Windows และตรวจซ้ำทุก 5 นาทีนาน 30 นาที (รอบที่ทุกอย่างทำงานอยู่แล้วจะไม่รีสตาร์ทอะไร) บันทึกผลรอบละบรรทัดที่ `data/logs/autostart.log`
+- `scripts/watchdog.ps1` — ระบบเฝ้าระวัง 24 ชม. ผ่าน Scheduled Task `BC Call Center Watchdog` ตรวจทุก 2 นาทีแบบไม่มีหน้าต่าง ครอบคลุม `server.mjs`, J.A.R.V.I.S, สถานะ `SIP registered`, Docker `bccallcenter-pg` และ Public SSH Tunnel; กู้คืนอัตโนมัติเฉพาะตอนไม่มีสายค้าง (ผ่าน `restart-services.ps1`) พร้อม grace period, cooldown และข้ามรอบเมื่อมีการ deploy/build อยู่ บันทึกสถานะที่ `data/watchdog-state.json` และ `data/logs/watchdog.log`
 - `livekit-voice-ai/` — ชุดสถาปัตยกรรม **Full-Duplex LiveKit Server + LiveKit SIP + LiveKit Agents (Python v1.x)** (Inbound-Only + Asterisk PJSIP Registrar + Multi-Language STT/LLM + DTMF Fast-Path + SIP REFER Transfer + Thai Normalizer) ดูรายละเอียดเพิ่มเติมที่ [livekit-voice-ai/README.md](livekit-voice-ai/README.md)
 
 ---
@@ -176,6 +177,9 @@ node scripts/wav-analyze.mjs <sessionId> --transcribe
 
 # 7. ตั้งให้ระบบเปิดเองหลังเข้า Windows (ทำครั้งเดียว ไม่ต้องใช้สิทธิ์ผู้ดูแล)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1 -Install
+
+# 8. เปิดระบบเฝ้าระวัง 24 ชม. (ตรวจทุก 2 นาที และกู้คืนอัตโนมัติเฉพาะตอนไม่มีสายค้าง)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/watchdog.ps1 -Install
 ```
 
 ---
