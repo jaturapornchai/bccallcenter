@@ -15,6 +15,7 @@ if os.path.exists(_env := os.path.join(BASE_DIR, ".env")):
 # Also load ONLY shared AI/TTS/Brain-PG keys from root ../.env.local (never pull Next.js PORT=3000!)
 _SHARED_ROOT_KEYS = {
     "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL_ID", "TTS_PROVIDER",
+    "GEMINI_API_KEY", "GEMINI_TTS_MODEL", "GEMINI_TTS_VOICE",
     "OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_API_KEY",
     "BRAIN_PG_HOST", "BRAIN_PG_PORT", "BRAIN_PG_DB", "BRAIN_PG_USER", "BRAIN_PG_PASSWORD",
     "BRAIN_PG_ENABLED", "BRAIN_EMBED_URL", "BRAIN_EMBED_MODEL",
@@ -275,11 +276,14 @@ REF_SEED_PATH = os.path.join(BASE_DIR, "models", "voice_seeds", "data", "seeds",
 REF_TEXT = "สวัสดีครับทุกคน วันนี้ผมมีอะไรน่าสนใจมาแนะนำเยอะมาก ตามมาดูกันเลยครับ"
 REF_VOICE = "th-TH-NiwatNeural"  # edge-tts fallback voice used by generate_ref.py when REF_SEED_PATH is absent
 TTS_MODEL = os.environ.get("TTS_MODEL", "hotdogs/omnivoice-thai")
-TTS_PROVIDER = os.environ.get("TTS_PROVIDER", "auto").strip().lower()  # "auto" (ElevenLabs if key present, else OmniVoice) | "elevenlabs" | "omnivoice"
+TTS_PROVIDER = os.environ.get("TTS_PROVIDER", "auto").strip().lower()  # "auto" (ElevenLabs/Gemini if key present, else OmniVoice) | "elevenlabs" | "gemini" | "omnivoice"
 ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "").strip()
 ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "H9eYlNHpm1vah6PPgYAk").strip()  # Ekkarat Thai male
 ELEVENLABS_MODEL_ID = os.environ.get("ELEVENLABS_MODEL_ID", "eleven_v4_turbo").strip()
 ELEVENLABS_SPEED = float(os.environ.get("ELEVENLABS_SPEED", "0.94"))
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_TTS_MODEL = os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts").strip()
+GEMINI_TTS_VOICE = os.environ.get("GEMINI_TTS_VOICE", "Orus").strip()
 CACHE_DIR = os.path.join(BASE_DIR, "cache")
 TTS_CACHE_DIR = os.path.join(CACHE_DIR, "tts")
 TTS_CACHE_MAX_MB = int(os.environ.get("TTS_CACHE_MAX_MB", "500"))

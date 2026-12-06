@@ -63,6 +63,7 @@ from brain_mirror import BrainVaultMirror, LocalBrainClient  # noqa: E402
 import config as C  # noqa: E402
 import desktop_agent  # noqa: E402
 from elevenlabs_tts import ElevenLabsTTS, SPEAKABLE_RE  # noqa: E402
+from gemini_tts import GeminiTTS  # noqa: E402
 import grounding  # noqa: E402
 import google_tools  # noqa: E402
 from openthai_asr import OpenThaiASR  # noqa: E402
@@ -1120,9 +1121,23 @@ def _load_omnivoice():
 
 
 def load_tts():
-    """Prefer ElevenLabs Flash v2.5 Streaming TTS when configured (0 GPU VRAM, ~150ms TTFA);
+    """Prefer configured cloud Streaming TTS (ElevenLabs or Gemini, 0 GPU VRAM);
     otherwise load local OmniVoice Thai on GPU."""
-    use_el = (C.TTS_PROVIDER == "elevenlabs") or (C.TTS_PROVIDER == "auto" and bool(C.ELEVENLABS_API_KEY))
+    prov = C.TTS_PROVIDER
+    if (prov == "gemini" and C.GEMINI_API_KEY) or (prov == "auto" and not C.ELEVENLABS_API_KEY and C.GEMINI_API_KEY):
+        gm = GeminiTTS(
+            api_key=C.GEMINI_API_KEY,
+            model_id=C.GEMINI_TTS_MODEL,
+            voice_name=C.GEMINI_TTS_VOICE,
+            cache_dir=C.TTS_CACHE_DIR,
+            max_cache_mb=C.TTS_CACHE_MAX_MB,
+        )
+        log.info(
+            "TTS engine: Gemini Streaming (%s, voice=%s, 0 GPU VRAM, disk cache=%s)",
+            C.GEMINI_TTS_MODEL, C.GEMINI_TTS_VOICE, C.TTS_CACHE_DIR,
+        )
+        return ("gemini", gm)
+    use_el = (prov == "elevenlabs") or (prov == "auto" and bool(C.ELEVENLABS_API_KEY))
     if use_el and C.ELEVENLABS_API_KEY:
         el = ElevenLabsTTS(
             api_key=C.ELEVENLABS_API_KEY,
@@ -1264,16 +1279,16 @@ def speak(text, lang_override=None, emotion="friendly"):
     norm = _prepare_tts_text(text, lang)
     if not norm:
         return _tts_silence()
-    if not (isinstance(tts, tuple) and tts[0] == "elevenlabs"):
+    if not (isinstance(tts, tuple) and tts[0] in ("elevenlabs", "gemini")):
         out = _omnivoice_speak(*tts, norm, lang)
         return out if out is not None else _tts_silence()
     if cid not in _CLOUD_TTS_DOWN_CALLS:
-        el: ElevenLabsTTS = tts[1]
+        cloud_tts = tts[1]
         try:
-            arr = el.synthesize_pcm24k(norm, lang=lang, emotion=emotion).reshape(-1)
+            arr = cloud_tts.synthesize_pcm24k(norm, lang=lang, emotion=emotion).reshape(-1)
             return level(arr).reshape(1, -1) if arr.size else _tts_silence()
         except Exception:
-            log.exception("ElevenLabs synthesize failed; falling back to the local voice")
+            log.exception("%s synthesize failed; falling back to the local voice", tts[0])
             if cid:
                 if len(_CLOUD_TTS_DOWN_CALLS) > 256:  # ids of finished calls are never removed one by one
                     _CLOUD_TTS_DOWN_CALLS.clear()
@@ -4566,7 +4581,7 @@ def make_app(stream, public=False):
 
     @app.get("/cache/stats")  # inspect local TTS & DeepSeek QA cache savings
     def cache_stats():
-        tts_stats = tts[1].stats() if isinstance(tts, tuple) and tts[0] == "elevenlabs" else {"enabled": False}
+        tts_stats = tts[1].stats() if isinstance(tts, tuple) and tts[0] in ("elevenlabs", "gemini") else {"enabled": False}
         return {"tts": tts_stats, "qa": QA_CACHE.stats()}
 
     @app.get("/teach")  # list admin-taught & cached FAQ entries
@@ -4725,7 +4740,9 @@ if __name__ == "__main__":
     load_mcp_tools()
     load_workers()
     tts_label = (
-        f"elevenlabs/{C.ELEVENLABS_MODEL_ID} (0 GPU VRAM)"
+        f"gemini/{C.GEMINI_TTS_MODEL} (voice={C.GEMINI_TTS_VOICE}, 0 GPU VRAM)"
+        if isinstance(tts, tuple) and tts[0] == "gemini"
+        else f"elevenlabs/{C.ELEVENLABS_MODEL_ID} (0 GPU VRAM)"
         if isinstance(tts, tuple) and tts[0] == "elevenlabs"
         else f"{C.TTS_MODEL} ({C.DEVICE})"
     )
