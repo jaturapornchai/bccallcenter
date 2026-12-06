@@ -14,7 +14,7 @@ if os.path.exists(_env := os.path.join(BASE_DIR, ".env")):
 
 # Also load ONLY shared AI/TTS/Brain-PG keys from root ../.env.local (never pull Next.js PORT=3000!)
 _SHARED_ROOT_KEYS = {
-    "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL_ID", "TTS_PROVIDER",
+    "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL_ID", "ELEVENLABS_ECONOMY_MODE", "TTS_PROVIDER",
     "GEMINI_API_KEY", "GEMINI_TTS_MODEL", "GEMINI_TTS_VOICE",
     "OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_API_KEY",
     "BRAIN_PG_HOST", "BRAIN_PG_PORT", "BRAIN_PG_DB", "BRAIN_PG_USER", "BRAIN_PG_PASSWORD",
@@ -281,15 +281,16 @@ ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY", "").strip()
 ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID", "H9eYlNHpm1vah6PPgYAk").strip()  # Ekkarat Thai male
 ELEVENLABS_MODEL_ID = os.environ.get("ELEVENLABS_MODEL_ID", "eleven_v4_turbo").strip()
 ELEVENLABS_SPEED = float(os.environ.get("ELEVENLABS_SPEED", "0.94"))
+ELEVENLABS_ECONOMY_MODE = os.environ.get("ELEVENLABS_ECONOMY_MODE", "true").strip().lower() not in ("0", "false", "no", "off")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_TTS_MODEL = os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts").strip()
 GEMINI_TTS_VOICE = os.environ.get("GEMINI_TTS_VOICE", "Orus").strip()
 CACHE_DIR = os.path.join(BASE_DIR, "cache")
 TTS_CACHE_DIR = os.path.join(CACHE_DIR, "tts")
-TTS_CACHE_MAX_MB = int(os.environ.get("TTS_CACHE_MAX_MB", "500"))
+TTS_CACHE_MAX_MB = int(os.environ.get("TTS_CACHE_MAX_MB", "2000"))
 QA_CACHE_PATH = os.path.join(CACHE_DIR, "qa_cache.json")
-QA_CACHE_TTL_S = int(os.environ.get("QA_CACHE_TTL_S", str(7 * 24 * 3600)))  # 7 days
-QA_CACHE_MAX_ENTRIES = int(os.environ.get("QA_CACHE_MAX_ENTRIES", "500"))
+QA_CACHE_TTL_S = int(os.environ.get("QA_CACHE_TTL_S", str(30 * 24 * 3600)))  # 30 days
+QA_CACHE_MAX_ENTRIES = int(os.environ.get("QA_CACHE_MAX_ENTRIES", "1500"))
 TTS_STEP = 16  # diffusion steps, the setting of the samples ลุงจืด picked from
 SIP_TTS_STEP = int(os.environ.get("SIP_TTS_STEP", "14"))  # crisp Thai articulation when falling back to OmniVoice
 TTS_CFG = 2.0  # guidance scale

@@ -82,6 +82,20 @@ class TestTtsAudioClean(unittest.TestCase):
         self.assertFalse(payload["voice_settings"]["use_speaker_boost"])
         self.assertAlmostEqual(C.TTS_RMS, 0.14)
 
+    def test_elevenlabs_economy_mode_cache_unification_and_normalization(self) -> None:
+        el = ElevenLabsTTS(api_key="test-key", cache_dir=os.path.join(JARVIS_DIR, "cache", "tts"), economy_mode=True)
+        self.assertTrue(el.economy_mode)
+        self.assertEqual(el._resolve_emotion("friendly"), el._resolve_emotion("empathy"))
+        self.assertEqual(el._resolve_emotion("friendly"), el._resolve_emotion("upbeat"))
+        self.assertEqual(el._clean_for_tts("  ได้ครับ...  ", "th"), "ได้ครับ")
+        self.assertEqual(el._clean_for_tts('"ได้ครับ!!"', "th"), "ได้ครับ!")
+        st = el.stats()
+        self.assertEqual(st["provider"], "elevenlabs")
+        self.assertTrue(st["economy_mode"])
+        self.assertEqual(st["chars_billed"], 0)
+        self.assertEqual(st["credits_est"], 0.0)
+        self.assertIn("cache_hit_rate_pct", st)
+
     def test_voice_agent_level_contains_telephony_dsp(self) -> None:
         va_path = os.path.join(JARVIS_DIR, "voice_agent.py")
         with open(va_path, encoding="utf-8") as f:

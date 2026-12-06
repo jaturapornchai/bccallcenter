@@ -1146,10 +1146,11 @@ def load_tts():
             speed=C.ELEVENLABS_SPEED,
             cache_dir=C.TTS_CACHE_DIR,
             max_cache_mb=C.TTS_CACHE_MAX_MB,
+            economy_mode=C.ELEVENLABS_ECONOMY_MODE,
         )
         log.info(
-            "TTS engine: ElevenLabs Streaming (%s, voice=%s, 0 GPU VRAM, disk cache=%s)",
-            C.ELEVENLABS_MODEL_ID, C.ELEVENLABS_VOICE_ID, C.TTS_CACHE_DIR,
+            "TTS engine: ElevenLabs Streaming (%s, voice=%s, economy=%s, 0 GPU VRAM, disk cache=%s)",
+            C.ELEVENLABS_MODEL_ID, C.ELEVENLABS_VOICE_ID, C.ELEVENLABS_ECONOMY_MODE, C.TTS_CACHE_DIR,
         )
         return ("elevenlabs", el)
     return _load_omnivoice()
@@ -4013,8 +4014,10 @@ def greet(*_, public=False):
     if on_phone():
         if c_name:
             if cur_lang == "en":
-                greeting = f"Hello {c_name}, this is Jarvis from BC Call Center. Great to talk with you again! How can I help you today?"
-                yield bot_out(greeting, speak(greeting, lang_override="en", emotion="upbeat"), lead=0.14)
+                en_name = f"Hello {c_name}."
+                en_rest = "This is Jarvis from BC Call Center. Great to talk with you again! How can I help you today?"
+                yield bot_out(en_name, speak(en_name, lang_override="en", emotion="upbeat"), lead=0.14)
+                yield bot_out(en_rest, speak(en_rest, lang_override="en", emotion="upbeat"), lead=0.08)
                 yield AdditionalOutputs({"kind": "done"})
                 return
             if cur_lang == "th":
