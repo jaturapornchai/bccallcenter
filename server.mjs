@@ -585,12 +585,24 @@ app.prepare().then(async () => {
   });
 
   function broadcastState(state) {
-    const adminPayload = JSON.stringify({ type: "state", data: state, readOnly: false });
-    const viewerPayload = JSON.stringify({
-      type: "state",
-      data: sanitizeStateForViewer(state),
-      readOnly: true,
-    });
+    if (wss.clients.size === 0) return;
+    let hasAdmin = false;
+    let hasViewer = false;
+    for (const client of wss.clients) {
+      if (client.readyState !== 1) continue;
+      if (client.isAdmin) hasAdmin = true;
+      else hasViewer = true;
+      if (hasAdmin && hasViewer) break;
+    }
+    if (!hasAdmin && !hasViewer) return;
+    const adminPayload = hasAdmin ? JSON.stringify({ type: "state", data: state, readOnly: false }) : null;
+    const viewerPayload = hasViewer
+      ? JSON.stringify({
+          type: "state",
+          data: sanitizeStateForViewer(state),
+          readOnly: true,
+        })
+      : null;
     for (const client of wss.clients) {
       if (client.readyState === 1) {
         client.send(client.isAdmin ? adminPayload : viewerPayload);

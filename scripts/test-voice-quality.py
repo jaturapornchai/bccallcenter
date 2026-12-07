@@ -410,7 +410,7 @@ def test_incomplete_tail_and_phone_fallback_queries():
     assert C.SIP_INCOMPLETE_PAUSE_S == 0.95
     assert "รายงาน" in scope["BC_STT_PROMPT"]
     src = SOURCE.read_text(encoding="utf-8")
-    assert "max_chars=75 if phone_mode_turn" in src
+    assert "max_chars=150 if phone_mode_turn" in src
     assert "สายนี้เป็นโทรศัพท์ ห้ามเขียน [จอ]" in src
 
 

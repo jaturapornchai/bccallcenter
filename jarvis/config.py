@@ -301,7 +301,7 @@ TTS_SPEED = 0.88
 # the loudness every phrase is brought to, as rms (0.16 is -16 dBFS). ลุงจืด 2026-11-17 "ตอนนี้เสียงไม่ค่อยดัง": the voice gave
 # -23 to -17 dBFS, a different level each phrase. ponytail: a chosen level, not picked by ear; raise it if it is still quiet
 TTS_RMS = 0.14
-SENTENCE_GAP_S = 0.22  # silence before each sentence after the first of a reply. ponytail: a chosen value, not measured; tune it by ear
+SENTENCE_GAP_S = 0.15  # silence before each sentence after the first of a reply. ponytail: a chosen value, not measured; tune it by ear
 TTS_SAMPLE_RATE = 24000
 
 # --- Turn-taking (LiveKit-style endpointing on top of FastRTC's Silero VAD) ---

@@ -3822,7 +3822,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             tokens = llm_tokens(plain_turn(messages + [LAST_ROUND]) if last else messages, calls, None if last else specs, choice)
             said_before, mark = len(said), time.perf_counter()  # mark: where each phrase's own time starts
             words, shown, side = beside(tokens, screen, known, sources, turn, stop)
-            for chunk in chunk_sentences(words, min_chars=18 if phone_mode_turn else 20, max_chars=75 if phone_mode_turn else 140):
+            for chunk in chunk_sentences(words, min_chars=24 if phone_mode_turn else 20, max_chars=150 if phone_mode_turn else 140):
                 if C.SILENT_MARK in chunk:  # the words were for someone else in the room: no answer at all
                     log.info("not said to the secretary: no answer")
                     turn["silent"] = True
@@ -3875,8 +3875,9 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                     turn.pop("ack", None)
                     judged = time.perf_counter()
                     # speak() trims each phrase to its speech: without a gap the next sentence started 0.08 s after the last
-                    lead = C.SENTENCE_GAP_S if turn.get("voiced") else 0.08
+                    lead = (C.SENTENCE_GAP_S if turn.get("prev_closed", True) else 0.04) if turn.get("voiced") else 0.08
                     turn["voiced"] = True
+                    turn["prev_closed"] = closed
                     said.append(text)
                     emo = _detect_reply_emotion(heard, text) if on_phone() else "friendly"
                     yield from stream_bot_out(text, lead=lead, emotion=emo)
@@ -4733,6 +4734,15 @@ async def serve():
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        try:
+            import atexit
+            import ctypes
+            _winmm = ctypes.windll.winmm
+            if _winmm.timeBeginPeriod(1) == 0:
+                atexit.register(_winmm.timeEndPeriod, 1)
+        except Exception:
+            pass
     os.makedirs(C.DOCS_DIR, exist_ok=True)
     os.makedirs(C.SESSIONS_DIR, exist_ok=True)
     stt = load_stt()
