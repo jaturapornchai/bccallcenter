@@ -433,12 +433,16 @@ def _sync_caller_profile(phone: str, meta: dict) -> dict:
     in_name = _clean_caller_name(meta.get("name"))
     if in_name and not _is_plausible_name(in_name, explicit=True):
         in_name = ""
+    valid_langs = globals().get("LANG_NAMES") or ("th", "en", "zh", "ja", "ko", "lo", "my", "vi", "km")
+    raw_in_lang = str(meta.get("language") or "").strip().lower()
+    in_lang = raw_in_lang if raw_in_lang in valid_langs else ""
     cleaned_in = {
         "phone": norm_phone,
         "name": in_name,
         "company": str(meta.get("company") or "").strip()[:120],
         "totalCalls": int(meta.get("totalCalls") or 0),
         "lastTopic": str(meta.get("lastTopic") or "").strip()[:80],
+        "language": in_lang,
     }
     if not norm_phone:
         return cleaned_in
@@ -448,17 +452,39 @@ def _sync_caller_profile(phone: str, meta: dict) -> dict:
         existing_name = _clean_caller_name(existing.get("name"))
         if existing_name and not _is_plausible_name(existing_name, explicit=True):
             existing_name = ""
+        existing_lang = str(existing.get("language") or "").strip().lower()
+        if existing_lang not in valid_langs:
+            existing_lang = ""
         merged = {
             "phone": norm_phone,
             "name": cleaned_in["name"] or existing_name,
             "company": cleaned_in["company"] or str(existing.get("company") or "").strip()[:120],
             "totalCalls": max(cleaned_in["totalCalls"], int(existing.get("totalCalls") or 0)),
             "lastTopic": cleaned_in["lastTopic"] or str(existing.get("lastTopic") or "").strip()[:80],
+            "language": cleaned_in["language"] or existing_lang,
             "updatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         }
         profiles[norm_phone] = merged
         _save_all_caller_profiles(profiles)
         return dict(merged)
+
+
+def _save_caller_language(phone: str, lang: str) -> None:
+    norm_phone = _normalize_phone(phone)
+    norm_lang = str(lang or "").strip().lower()
+    if not norm_phone or norm_lang not in LANG_NAMES:
+        return
+    with CALLER_PROFILES_LOCK:
+        profiles = _load_all_caller_profiles()
+        existing = profiles.get(norm_phone) if isinstance(profiles.get(norm_phone), dict) else {}
+        merged = {
+            **existing,
+            "phone": norm_phone,
+            "language": norm_lang,
+            "updatedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        }
+        profiles[norm_phone] = merged
+        _save_all_caller_profiles(profiles)
 LANG_NAMES = {
     "th": "ภาษาไทย (Thai)",
     "en": "ภาษาอังกฤษ (English)",
@@ -3404,6 +3430,10 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         if action in ("switch", "adopt"):
             CALL_LANG[cid] = lang
             log.info("LANG-SWITCH (%s): %s -> %s", cid, cur_lang or "-", lang)
+            if c_phone:
+                _save_caller_language(c_phone, lang)
+                if cid in CALL_CALLER_META and isinstance(CALL_CALLER_META[cid], dict):
+                    CALL_CALLER_META[cid]["language"] = lang
             if lang and lang != "th" and _MULTI_STT is None:
                 threading.Thread(target=get_multi_stt, daemon=True).start()
             yield AdditionalOutputs({"kind": "lang", "language": lang})
@@ -4040,6 +4070,58 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
 brief = {"day": None}  # today's brief (calendar + unread mail) is given on the first call of the day
 
 
+NON_THAI_GREETINGS = {
+    "en": (
+        "Hello {name}.",
+        "This is Jarvis from BC Call Center. Great to talk with you again! How can I help you today?",
+        "Hello! This is Jarvis from BC Call Center. How can I help you today?",
+    ),
+    "lo": (
+        "ສະບາຍດີ {name}",
+        "ນີ້ແມ່ນເຈົາວິສ ຜູ້ຊ່ວຍເອໄອຂອງບີຊີຄໍເຊັນເຕີເດີ້ ມື້ນີ້ມີເລື່ອງໃດໃຫ້ຂ້ອຍຊ່ວຍເບິ່ງບໍ",
+        "ສະບາຍດີ ນີ້ແມ່ນເຈົາວິສ ຜູ້ຊ່ວຍເອໄອຂອງບີຊີຄໍເຊັນເຕີເດີ້ ມື້ນີ້ມີເລື່ອງໃດໃຫ້ຂ້ອຍຊ່ວຍເບິ່ງບໍ",
+    ),
+    "zh": (
+        "您好，{name}。",
+        "我是BC客服中心的AI助手贾维斯，很高兴再次为您服务，请问今天有什么可以帮您？",
+        "您好，我是BC客服中心的AI助手贾维斯，请问今天有什么可以帮您？",
+    ),
+    "ja": (
+        "こんにちは、{name}さん。",
+        "BCコールセンターのAIアシスタント、ジャービスです。本日はどのようなご用件でしょうか？",
+        "こんにちは、BCコールセンターのAIアシスタント、ジャービスです。本日はどのようなご用件でしょうか？",
+    ),
+    "ko": (
+        "안녕하세요, {name}님.",
+        "BC 콜센터 AI 어시스턴트 자비스입니다. 오늘 어떤 도움이 필요하신가요?",
+        "안녕하세요, BC 콜센터 AI 어시스턴트 자비스입니다. 오늘 어떤 도움이 필요하신가요?",
+    ),
+    "my": (
+        "မင်္ဂလာပါ {name}။",
+        "ကျွန်တော် BC Call Center မှ AI လက်ထောက် Jarvis ဖြစ်ပါတယ်။ ဒီနေ့ ဘာကူညီပေးရမလဲခင်ဗျာ။",
+        "မင်္ဂလာပါ BC Call Center မှ AI လက်ထောက် Jarvis ဖြစ်ပါတယ်။ ဒီနေ့ ဘာကူညီပေးရမလဲခင်ဗျာ။",
+    ),
+    "vi": (
+        "Xin chào {name}.",
+        "Tôi là Jarvis, trợ lý AI của BC Call Center. Hôm nay tôi có thể giúp gì cho bạn?",
+        "Xin chào! Tôi là Jarvis, trợ lý AI của BC Call Center. Hôm nay tôi có thể giúp gì cho bạn?",
+    ),
+    "km": (
+        "សួស្តី {name}។",
+        "ខ្ញុំគឺ Jarvis ជំនួយការ AI របស់ BC Call Center។ ថ្ងៃនេះតើខ្ញុំអាចជួយអ្វីបានខ្លះ?",
+        "សួស្តី ខ្ញុំគឺ Jarvis ជំនួយការ AI របស់ BC Call Center។ ថ្ងៃនេះតើខ្ញុំអាចជួយអ្វីបានខ្លះ?",
+    ),
+}
+
+
+def _build_non_thai_greeting(lang: str, name: str = "") -> list[str]:
+    entry = NON_THAI_GREETINGS.get((lang or "").strip().lower(), NON_THAI_GREETINGS["en"])
+    clean_n = str(name or "").strip()
+    if clean_n:
+        return [entry[0].format(name=clean_n), entry[1]]
+    return [entry[2]]
+
+
 def greet(*_, public=False):
     """startup_fn: runs when a call connects. For new phone callers, default to Thai and play instant
     pre-rendered greeting stating that J.A.R.V.I.S can speak any language (0ms LLM/TTS delay)."""
@@ -4058,14 +4140,20 @@ def greet(*_, public=False):
     log.info("GREET (%s): lang=%s phone=%s name=%s calls=%d", cid, cur_lang, masked(c_phone), c_name or "-", c_calls)
 
     if on_phone():
+        if cur_lang != "th":
+            if _MULTI_STT is None:
+                threading.Thread(target=get_multi_stt, daemon=True).start()
+            chunks = _build_non_thai_greeting(cur_lang, c_name)
+            sid_g, hist_g = session(public)
+            hist_g.append({"role": "assistant", "content": " ".join(chunks)})
+            del hist_g[: -2 * C.HISTORY_TURNS]
+            save_session(sid_g, hist_g)
+            CALL_GREET_SENT_AT[cid] = time.monotonic()
+            for idx_g, chunk in enumerate(chunks):
+                yield bot_out(chunk, speak(chunk, lang_override=cur_lang, emotion="upbeat"), lead=0.14 if idx_g == 0 else 0.08)
+            yield AdditionalOutputs({"kind": "done"})
+            return
         if c_name:
-            if cur_lang == "en":
-                en_name = f"Hello {c_name}."
-                en_rest = "This is Jarvis from BC Call Center. Great to talk with you again! How can I help you today?"
-                yield bot_out(en_name, speak(en_name, lang_override="en", emotion="upbeat"), lead=0.14)
-                yield bot_out(en_rest, speak(en_rest, lang_override="en", emotion="upbeat"), lead=0.08)
-                yield AdditionalOutputs({"kind": "done"})
-                return
             if cur_lang == "th":
                 sid_g, hist_g = session(public)
                 addressed = _format_addressed_name(c_name)
@@ -4687,18 +4775,27 @@ def make_app(stream, public=False):
             CALL_CONTEXT[call] = init_ctx.strip()[:800]
         if isinstance(caller_meta, dict) or caller_phone:
             raw_meta = dict(caller_meta) if isinstance(caller_meta, dict) else {}
+            cur_call_lang = CALL_LANG.get(call)
+            if (not is_new or (lang and str(lang) in LANG_NAMES and str(lang) != "th")) and cur_call_lang:
+                raw_meta.setdefault("language", cur_call_lang)
             phone_val = _normalize_phone(caller_phone or raw_meta.get("phone") or (CALL_CALLER_META.get(call) or {}).get("phone"))
             merged_meta = _sync_caller_profile(phone_val, raw_meta)
             CALL_CALLER_META[call] = merged_meta
+            remembered_lang = str(merged_meta.get("language") or "").strip().lower()
+            if remembered_lang in LANG_NAMES and remembered_lang != "th" and (cur_call_lang is None or (is_new and cur_call_lang == "th")):
+                CALL_LANG[call] = remembered_lang
+                if _MULTI_STT is None:
+                    threading.Thread(target=get_multi_stt, daemon=True).start()
             if BRAIN_MIRROR.ready:
                 BRAIN_MIRROR.warmup_pgvector_async()
             log.info(
-                "CALLER-SYNC (%s): phone=%s name=%s company=%s calls=%d",
+                "CALLER-SYNC (%s): phone=%s name=%s company=%s calls=%d lang=%s",
                 call,
                 masked(merged_meta.get("phone") or ""),
                 merged_meta.get("name") or "-",
                 merged_meta.get("company") or "-",
                 int(merged_meta.get("totalCalls") or 0),
+                CALL_LANG.get(call) or "-",
             )
         if pending_confirm and str(pending_confirm) in LANG_NAMES:
             PENDING_LANG_CONFIRM[call] = str(pending_confirm)

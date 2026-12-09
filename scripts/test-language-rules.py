@@ -17,7 +17,8 @@ SOURCE = Path(__file__).resolve().parent.parent / "jarvis" / "voice_agent.py"
 RULES = {"CORE_MULTI_LANGS", "LANG_SURE_PROB", "LANG_CONFIRM_PROMPTS", "LANG_SWITCHED_ACK",
          "_choose_triple_ear", "_detect_explicit_lang_switch", "_detect_script_lang", "_clearly_spoken_lang",
          "_LANG_YES_START", "_LANG_YES_WHOLE", "_LANG_NO_START", "_is_lang_confirm_yes", "_is_lang_confirm_no",
-         "_lang_turn", "FILLER_TEXT", "_WAIT_CYCLE_TH", "_WAIT_CYCLE_EN", "_WAIT_CYCLE_BY_LANG", "_pick_wait_filler"}
+         "_lang_turn", "FILLER_TEXT", "_WAIT_CYCLE_TH", "_WAIT_CYCLE_EN", "_WAIT_CYCLE_BY_LANG", "_pick_wait_filler",
+         "NON_THAI_GREETINGS", "_build_non_thai_greeting"}
 
 
 def defined_names(node):
@@ -44,7 +45,14 @@ def load_rules():
         "speak": lambda text, lang_override=None: f"wav:{lang_override}:{text}",
     }
     exec(compile(ast.Module(body=picked, type_ignores=[]), str(SOURCE), "exec"), scope)
-    return scope["_lang_turn"], scope["_choose_triple_ear"], scope["_pick_wait_filler"], scope["_WAIT_CYCLE_BY_LANG"], scope["FILLER_TEXT"]
+    return (
+        scope["_lang_turn"],
+        scope["_choose_triple_ear"],
+        scope["_pick_wait_filler"],
+        scope["_WAIT_CYCLE_BY_LANG"],
+        scope["FILLER_TEXT"],
+        scope["_build_non_thai_greeting"],
+    )
 
 
 def run_call(lang_turn, lang, turns):
@@ -122,7 +130,7 @@ def answer(phrase):
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    lang_turn, choose_ear, pick_wait_filler, wait_cycles, filler_text = load_rules()
+    lang_turn, choose_ear, pick_wait_filler, wait_cycles, filler_text, build_non_thai_greeting = load_rules()
     cases = list(CASES)
     cases += [(f"yes: {said}", "th", [ENGLISH, answer(said)], ["ask", "switch"], "en") for said in YES]
     cases += [(f"not a yes: {said}", "th", [ENGLISH, answer(said)], ["ask", "keep"], "th") for said in NOT_YES]
@@ -160,8 +168,20 @@ def main():
     if "get_multi_stt" not in src_text or "threading.Thread(target=get_multi_stt, daemon=True).start()" not in src_text:
         failed += 1
         print("FAIL get_multi_stt preload missing on language switch")
+    if "_save_caller_language(c_phone, lang)" not in src_text:
+        failed += 1
+        print("FAIL _save_caller_language missing on LANG-SWITCH")
+    for glang in ("en", "lo", "zh", "ja", "ko", "my", "vi", "km"):
+        g_named = build_non_thai_greeting(glang, "ลุงจืด")
+        if len(g_named) != 2 or "ลุงจืด" not in g_named[0] or re.search(r"[\u0E00-\u0E7F]", g_named[1]):
+            failed += 1
+            print(f"FAIL non-Thai named greeting ({glang}): {g_named!r}")
+        g_plain = build_non_thai_greeting(glang, "")
+        if len(g_plain) != 1 or re.search(r"[\u0E00-\u0E7F]", g_plain[0]):
+            failed += 1
+            print(f"FAIL non-Thai plain greeting ({glang}): {g_plain!r}")
 
-    total = len(cases) + len(EAR_CASES) + 4
+    total = len(cases) + len(EAR_CASES) + 21
     print(f"{total - failed}/{total} language-rule cases passed")
     sys.exit(1 if failed else 0)
 
