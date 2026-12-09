@@ -1655,16 +1655,39 @@ FILLER_TEXT = {
     "wait_en_1": "Sure, one sec.",
     "wait_en_2": "Got it, let me check.",
     "wait_en_3": "Just a moment.",
+    "wait_lo_1": "ລໍຖ້າບຶດໜຶ່ງເດີ້",
+    "wait_lo_2": "ດຽວຂ້ອຍກວດເບິ່ງໃຫ້ບຶດໜຶ່ງເດີ້",
+    "wait_zh_1": "请稍等一下",
+    "wait_zh_2": "好的，我帮您查一下",
+    "wait_ja_1": "少々お待ちください",
+    "wait_ja_2": "確認しますので少々お待ちください",
+    "wait_ko_1": "잠시만 기다려 주세요",
+    "wait_ko_2": "확인해 드릴게요, 잠시만요",
     "lang_ack_th": LANG_SWITCHED_ACK["th"],
     "lang_ack_en": LANG_SWITCHED_ACK["en"],
     "lang_confirm_th": LANG_CONFIRM_PROMPTS["th"],
     "lang_confirm_en": LANG_CONFIRM_PROMPTS["en"],
 }  # pre-rendered greeting & short, varied natural cues (0ms LLM/TTS wait)
+_WARMUP_FILLER_KEYS = (
+    "hello", "phone_intro", "version_notice", "returning_ask",
+    "wait_th_1", "wait_th_2", "wait_th_3", "wait_th_4",
+    "wait_th_5", "wait_th_6", "wait_th_7", "wait_th_8",
+    "wait_en_1", "wait_en_2", "wait_en_3",
+    "lang_ack_th", "lang_ack_en", "lang_confirm_th", "lang_confirm_en",
+)
 FILLERS = {}  # pre-rendered at warm-up (served from disk cache at 0 credits)
 _WAIT_CYCLE_TH = itertools.cycle(
     ("wait_th_1", "wait_th_2", "wait_th_3", "wait_th_4", "wait_th_5", "wait_th_6", "wait_th_7", "wait_th_8")
 )
 _WAIT_CYCLE_EN = itertools.cycle(("wait_en_1", "wait_en_2", "wait_en_3"))
+_WAIT_CYCLE_BY_LANG = {
+    "th": _WAIT_CYCLE_TH,
+    "en": _WAIT_CYCLE_EN,
+    "lo": itertools.cycle(("wait_lo_1", "wait_lo_2")),
+    "zh": itertools.cycle(("wait_zh_1", "wait_zh_2")),
+    "ja": itertools.cycle(("wait_ja_1", "wait_ja_2")),
+    "ko": itertools.cycle(("wait_ko_1", "wait_ko_2")),
+}
 
 
 def _pick_wait_filler(lang: str | None) -> tuple[str, np.ndarray] | None:
@@ -1673,10 +1696,15 @@ def _pick_wait_filler(lang: str | None) -> tuple[str, np.ndarray] | None:
     # Cooldown 9s so we never repeat wait fillers back-to-back on rapid turns
     if cid and now_m - LAST_WAIT_AT.get(cid, 0.0) < 9.0:
         return None
-    key = next(_WAIT_CYCLE_EN) if lang == "en" else next(_WAIT_CYCLE_TH)
+    norm_lang = (lang or "th").strip().lower()
+    cycle = _WAIT_CYCLE_BY_LANG.get(norm_lang)
+    if cycle is None:
+        return None
+    key = next(cycle)
     wav = FILLERS.get(key)
     if wav is None:
-        return None
+        wav = speak(FILLER_TEXT[key], lang_override=norm_lang)
+        FILLERS[key] = wav
     if cid:
         LAST_WAIT_AT[cid] = now_m
     return FILLER_TEXT[key], wav
@@ -2599,6 +2627,14 @@ TALK_ASK = (
 # said only when every phrase of an answer was cut. ลุงจืด 2026-11-08 "ผมไม่เจอในแหล่งข้อมูล ขอไม่เดานะครับ อันนี้พูดบ่อยไป":
 # an answer with some phrases kept now just ends on them (the panel still notes the cut), and this asks for more words
 CUT_ALL = "เรื่องนี้ผมยังหาข้อมูลที่แน่ใจไม่เจอครับ ช่วยเล่าเพิ่มอีกนิดได้ไหมครับ"
+CUT_ALL_BY_LANG = {
+    "th": CUT_ALL,
+    "en": "I don't have confirmed details on that yet. Could you share a bit more about what you need?",
+    "lo": "ເລື່ອງນີ້ຂ້ອຍຍັງບໍ່ມີຂໍ້ມູນຢືນຢັນເທື່ອເດີ້ ມີຈຸດອື່ນໃຫ້ຂ້ອຍຊ່ວຍເບິ່ງເພີ່ມບໍ",
+    "zh": "关于这点我目前还没有确认的资料，请问还有其他我可以帮您的吗？",
+    "ja": "そちらについては確認済みの情報がまだありません。他にお手伝いできることはありますか？",
+    "ko": "해당 내용은 아직 확인된 정보가 없습니다. 다른 궁금한 점이 있으신가요?",
+}
 BARE_ACK = re.compile(r"(?:ได้|ได้เลย|ครับ|ค่ะ|ครับผม|ใช่|เข้าใจ|รับทราบ|โอเค|อ๋อ)(?:\s*(?:ครับ|ค่ะ|เลยครับ|นะครับ))?")
 BARE_ADDRESS = re.compile(r"^(?:คุณ|พี่|ลุง|ป้า|น้า|อา|น้อง|เฮีย|เจ๊)[ก-๙a-zA-Z]{1,20}(?:\s*(?:ครับผม|นะครับ|นะคะ|ครับ|ค่ะ|คะ))?$")
 SCREEN_ONLY = "รายละเอียดผมแสดงไว้บนจอแล้วครับ"
@@ -3368,6 +3404,8 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         if action in ("switch", "adopt"):
             CALL_LANG[cid] = lang
             log.info("LANG-SWITCH (%s): %s -> %s", cid, cur_lang or "-", lang)
+            if lang and lang != "th" and _MULTI_STT is None:
+                threading.Thread(target=get_multi_stt, daemon=True).start()
             yield AdditionalOutputs({"kind": "lang", "language": lang})
             if action == "switch" and len(heard.strip()) <= 24 and _clearly_spoken_lang(heard, *stt) != lang:
                 # a bare yes: nothing in this turn to answer yet
@@ -3494,9 +3532,16 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
     active_lang = CALL_LANG.get(cid)
     if active_lang and active_lang != "th":
         lang_label = LANG_NAMES.get(active_lang, active_lang)
+        lao_rule = (
+            " สำหรับภาษาลาวให้ใช้คำสุภาพภาษาลาวแท้ๆ เช่น ເຈົ້າ หรือ ເດີ້ ห้ามใช้ ຄັບ/ครับ "
+            "และเขียนทับศัพท์หรืออธิบายคำเฉพาะเป็นภาษาลาวที่ฟังเป็นธรรมชาติ"
+            if active_lang == "lo"
+            else ""
+        )
         now += (
             f"\n(ระบบภาษา [สำคัญมาก — ทับกติกาเขียนภาษาไทยด้านบน]: ลูกค้ากำลังคุยเป็น {lang_label} "
             f"ระบบเสียงของคุณรองรับการพูดเป็น {lang_label} ได้จริง 100% ห้ามพูดว่าพูดได้แค่ภาษาไทยหรือแปลไม่ได้เด็ดขาด! "
+            f"ห้ามปนคำหรือหางเสียงภาษาไทย เช่น ครับ ค่ะ ຄັບ ນະຄັບ เด็ดขาด!{lao_rule} "
             f"ให้แปลข้อมูลคำตอบจากฐานความรู้ภาษาไทยและตอบกลับเป็นอักษรและภาษา {lang_label} แท้ๆ อย่างเป็นธรรมชาติ สั้นกระชับ 1-2 ประโยค)"
         )
     elif active_lang == "th" and heard and _detect_script_lang(heard) != "th":
@@ -3948,11 +3993,11 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             else:
                 if not turn.get("cut"):
                     log.warning("the boss said nothing (%d rounds)", rnd + 1)
-                text = CUT_ALL
+                text = CUT_ALL_BY_LANG.get(active_lang or "th", CUT_ALL_BY_LANG["en"])
                 log.info("BOT  (all cut): %s", text)  # logged, so watch_calls.py sees how often it is said
             turn["voiced"] = True
             said.append(text)
-            yield bot_out(text, speak(text), lead=0.18)
+            yield bot_out(text, speak(text, lang_override=active_lang or "th"), lead=0.18)
     except GeneratorExit:
         interrupted = True
         raise
@@ -4118,8 +4163,8 @@ def warm_up():
     hello = [{"role": "system", "content": C.SYSTEM_PROMPT}, {"role": "user", "content": "สวัสดี"}]
     list(llm_tokens(hello, [], TOOL_SPECS))
     FILLERS.update({
-        name: speak(text, lang_override="en" if "_en" in name else "th")
-        for name, text in FILLER_TEXT.items()
+        name: speak(FILLER_TEXT[name], lang_override="en" if "_en" in name else "th")
+        for name in _WARMUP_FILLER_KEYS
     })
     log.info("warm-up done in %.1fs (%d pre-rendered fillers)", time.perf_counter() - t0, len(FILLERS))
 
@@ -4634,6 +4679,8 @@ def make_app(stream, public=False):
             CALL_LANG[call] = None
         elif str(lang) in LANG_NAMES:
             CALL_LANG[call] = str(lang)
+            if str(lang) != "th" and _MULTI_STT is None:
+                threading.Thread(target=get_multi_stt, daemon=True).start()
         else:
             return JSONResponse({"error": "unsupported language"}, status_code=400)
         if isinstance(init_ctx, str) and init_ctx.strip():

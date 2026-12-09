@@ -7,14 +7,17 @@ The rules are lifted out of jarvis/voice_agent.py by name, because importing tha
 Usage: python scripts/test-language-rules.py   -> exit 0 when every case passes
 """
 import ast
+import itertools
 import re
 import sys
+import time
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parent.parent / "jarvis" / "voice_agent.py"
-RULES = {"CORE_MULTI_LANGS", "LANG_SURE_PROB", "_choose_triple_ear", "_detect_explicit_lang_switch", "_detect_script_lang", "_clearly_spoken_lang",
+RULES = {"CORE_MULTI_LANGS", "LANG_SURE_PROB", "LANG_CONFIRM_PROMPTS", "LANG_SWITCHED_ACK",
+         "_choose_triple_ear", "_detect_explicit_lang_switch", "_detect_script_lang", "_clearly_spoken_lang",
          "_LANG_YES_START", "_LANG_YES_WHOLE", "_LANG_NO_START", "_is_lang_confirm_yes", "_is_lang_confirm_no",
-         "_lang_turn"}
+         "_lang_turn", "FILLER_TEXT", "_WAIT_CYCLE_TH", "_WAIT_CYCLE_EN", "_WAIT_CYCLE_BY_LANG", "_pick_wait_filler"}
 
 
 def defined_names(node):
@@ -30,9 +33,18 @@ def load_rules():
     missing = RULES - set().union(*map(defined_names, picked))
     if missing:
         sys.exit(f"not found in {SOURCE.name}: {sorted(missing)}")
-    scope = {"re": re}
+    scope = {
+        "re": re,
+        "itertools": itertools,
+        "time": time,
+        "np": type("np", (), {"ndarray": object}),
+        "FILLERS": {},
+        "LAST_WAIT_AT": {},
+        "call_id": lambda: "test-call",
+        "speak": lambda text, lang_override=None: f"wav:{lang_override}:{text}",
+    }
     exec(compile(ast.Module(body=picked, type_ignores=[]), str(SOURCE), "exec"), scope)
-    return scope["_lang_turn"], scope["_choose_triple_ear"]
+    return scope["_lang_turn"], scope["_choose_triple_ear"], scope["_pick_wait_filler"], scope["_WAIT_CYCLE_BY_LANG"], scope["FILLER_TEXT"]
 
 
 def run_call(lang_turn, lang, turns):
@@ -110,7 +122,7 @@ def answer(phrase):
 
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
-    lang_turn, choose_ear = load_rules()
+    lang_turn, choose_ear, pick_wait_filler, wait_cycles, filler_text = load_rules()
     cases = list(CASES)
     cases += [(f"yes: {said}", "th", [ENGLISH, answer(said)], ["ask", "switch"], "en") for said in YES]
     cases += [(f"not a yes: {said}", "th", [ENGLISH, answer(said)], ["ask", "keep"], "th") for said in NOT_YES]
@@ -126,7 +138,30 @@ def main():
         if got != want:
             failed += 1
             print(f"FAIL {name}: picked {got!r}, want {want!r}")
-    total = len(cases) + len(EAR_CASES)
+
+    # Verify non-Thai wait fillers have zero Thai leak & unsupported lang returns None
+    for lcode in ("lo", "zh", "ja", "ko"):
+        if lcode not in wait_cycles:
+            failed += 1
+            print(f"FAIL missing wait cycle for {lcode}")
+        for k, v in filler_text.items():
+            if k.startswith(f"wait_{lcode}_") and re.search(r"[\u0E00-\u0E7F]", v):
+                failed += 1
+                print(f"FAIL Thai characters in {k}: {v!r}")
+    lo_picked = pick_wait_filler("lo")
+    if not lo_picked or re.search(r"[\u0E00-\u0E7F]", lo_picked[0]) or not lo_picked[1].startswith("wav:lo:"):
+        failed += 1
+        print(f"FAIL pick_wait_filler('lo') leaked Thai: {lo_picked!r}")
+    vi_picked = pick_wait_filler("vi")
+    if vi_picked is not None:
+        failed += 1
+        print(f"FAIL pick_wait_filler('vi') must return None instead of Thai fallback, got {vi_picked!r}")
+    src_text = SOURCE.read_text(encoding="utf-8")
+    if "get_multi_stt" not in src_text or "threading.Thread(target=get_multi_stt, daemon=True).start()" not in src_text:
+        failed += 1
+        print("FAIL get_multi_stt preload missing on language switch")
+
+    total = len(cases) + len(EAR_CASES) + 4
     print(f"{total - failed}/{total} language-rule cases passed")
     sys.exit(1 if failed else 0)
 
