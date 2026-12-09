@@ -168,9 +168,22 @@ def main():
     if "get_multi_stt" not in src_text or "threading.Thread(target=get_multi_stt, daemon=True).start()" not in src_text:
         failed += 1
         print("FAIL get_multi_stt preload missing on language switch")
-    if "_save_caller_language(c_phone, lang)" not in src_text:
+    if "_save_caller_language(switch_phone, lang)" not in src_text:
         failed += 1
         print("FAIL _save_caller_language missing on LANG-SWITCH")
+    reply_fn = next(
+        (n for n in ast.parse(src_text).body if isinstance(n, ast.FunctionDef) and n.name == "reply"),
+        None,
+    )
+    if reply_fn is None:
+        failed += 1
+        print("FAIL reply() not found in voice_agent.py")
+    else:
+        c_stores = [n.lineno for n in ast.walk(reply_fn) if isinstance(n, ast.Name) and n.id == "c_phone" and isinstance(n.ctx, ast.Store)]
+        c_loads = [n.lineno for n in ast.walk(reply_fn) if isinstance(n, ast.Name) and n.id == "c_phone" and isinstance(n.ctx, ast.Load)]
+        if not c_stores or (c_loads and min(c_loads) <= min(c_stores)):
+            failed += 1
+            print(f"FAIL c_phone referenced before assignment in reply(): loads={c_loads} stores={c_stores}")
     for glang in ("en", "lo", "zh", "ja", "ko", "my", "vi", "km"):
         g_named = build_non_thai_greeting(glang, "ลุงจืด")
         if len(g_named) != 2 or "ลุงจืด" not in g_named[0] or re.search(r"[\u0E00-\u0E7F]", g_named[1]):
@@ -181,7 +194,7 @@ def main():
             failed += 1
             print(f"FAIL non-Thai plain greeting ({glang}): {g_plain!r}")
 
-    total = len(cases) + len(EAR_CASES) + 21
+    total = len(cases) + len(EAR_CASES) + 22
     print(f"{total - failed}/{total} language-rule cases passed")
     sys.exit(1 if failed else 0)
 

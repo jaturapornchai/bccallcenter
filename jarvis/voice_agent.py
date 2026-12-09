@@ -3430,10 +3430,11 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         if action in ("switch", "adopt"):
             CALL_LANG[cid] = lang
             log.info("LANG-SWITCH (%s): %s -> %s", cid, cur_lang or "-", lang)
-            if c_phone:
-                _save_caller_language(c_phone, lang)
-                if cid in CALL_CALLER_META and isinstance(CALL_CALLER_META[cid], dict):
-                    CALL_CALLER_META[cid]["language"] = lang
+            switch_meta = CALL_CALLER_META.get(cid)
+            switch_phone = _normalize_phone(switch_meta.get("phone")) if isinstance(switch_meta, dict) else ""
+            if switch_phone:
+                _save_caller_language(switch_phone, lang)
+                switch_meta["language"] = lang
             if lang and lang != "th" and _MULTI_STT is None:
                 threading.Thread(target=get_multi_stt, daemon=True).start()
             yield AdditionalOutputs({"kind": "lang", "language": lang})
