@@ -68,6 +68,7 @@ import grounding  # noqa: E402
 import google_tools  # noqa: E402
 from openthai_asr import OpenThaiASR  # noqa: E402
 from qa_cache import QACache  # noqa: E402
+import table_tools  # noqa: E402
 
 QA_CACHE = QACache(C.QA_CACHE_PATH, ttl_s=C.QA_CACHE_TTL_S, max_entries=C.QA_CACHE_MAX_ENTRIES)
 
@@ -3301,10 +3302,20 @@ def load_workers():
         STATUS["desktop_task"] = "ลูกทีมกำลังดูคอมพิวเตอร์"
         WORKER["desktop_task"] = "desktop"
         C.SYSTEM_PROMPT += "\nงานบนหน้าจอคอมพิวเตอร์ เช่น ดูว่าเปิดโปรแกรมอะไรอยู่ อ่านหน้าต่าง เปิดโปรแกรม กดปุ่ม ให้ส่ง desktop_task ถ้าลูกทีมรายงานว่ารอยืนยัน ให้บอกสั้นๆ ว่าจะทำอะไร แล้วถามว่ายืนยันไหม ให้พูดว่ายืนยัน "
+    TOOLS.update({
+        "check_table_availability": table_tools.check_table_availability,
+        "book_table": table_tools.book_table,
+        "list_table_bookings": table_tools.list_table_bookings,
+        "cancel_table_booking": table_tools.cancel_table_booking,
+    })
+    TOOL_SPECS.extend(table_tools.build_table_tool_specs(tool_spec))
+    STATUS.update(table_tools.TABLE_STATUS)
+    for _tn in table_tools.TABLE_STATUS:
+        WORKER[_tn] = "table_booking"
     # the boss once listed an email worker that was not connected: tell it exactly who is on the team
     names = {"web": "ค้นเว็บ", "docs": "ค้นเอกสารในเครื่อง", "bcbrain": "คลังความรู้บีซี", "gmail": "อ่านอีเมล",
              "calendar": "ดูปฏิทิน", "drive": "อ่านไฟล์ใน Google Drive", "desktop": "ดูและกดปุ่มบนคอมพิวเตอร์",
-             "calc": "เครื่องคิดเลข", "deepseek": "ความรู้ทั่วไป"}
+             "calc": "เครื่องคิดเลข", "deepseek": "ความรู้ทั่วไป", "table_booking": "ระบบจองโต๊ะอาหาร"}
     team = sorted({names.get(WORKER.get(n, n), WORKER.get(n, n)) for n in TOOLS})
     C.SYSTEM_PROMPT += f"\nลูกทีมที่มีจริงตอนนี้ {len(team)} ตัว: {', '.join(team)} ถ้าถูกถามว่ามีระบบอะไรหรือทำอะไรได้ ให้ตอบจากรายชื่อนี้เท่านั้น"
     log.info("workers: %s", sorted(TOOLS))
@@ -3319,7 +3330,7 @@ def load_workers():
     PUBLIC["tools"] = {
         n: _pin_user_audience(n, f)
         for n, f in TOOLS.items()
-        if WORKER.get(n) in ("bcbrain", "calc", "deepseek")
+        if WORKER.get(n) in ("bcbrain", "calc", "deepseek", "table_booking")
     }
     PUBLIC["specs"] = [s for s in TOOL_SPECS if s["function"]["name"] in PUBLIC["tools"]] + [LEAD_SPEC]
     pub = sorted({names[WORKER[n]] for n in PUBLIC["tools"]})
@@ -3339,6 +3350,7 @@ def load_workers():
         "ถ้าถูกถามเรื่องเหล่านี้ให้บอกตรงๆ ว่าทำไม่ได้"
         + ABOUT_ASK + "ผมเป็นทั้งพนักงานขายและพนักงานคอลเซ็นเตอร์ของโปรแกรมบีซีเอไอแอคเคาท์ครับ ช่วยแนะนำโปรแกรมให้เหมาะกับธุรกิจและแนะนำวิธีใช้งานทุกเรื่องในระบบเลยครับ "
         + ("ช่วยแนะนำโปรแกรมบัญชี BC และวิธีใช้งานทุกเมนู " if "คลังความรู้บีซี" in pub else "")
+        + ("และช่วยตรวจสอบโต๊ะว่าง/รับจองโต๊ะอาหารของร้านได้ทันที " if "ระบบจองโต๊ะอาหาร" in pub else "")
         + "คิดเลขได้ และมีความรู้ทั่วไปครับ")
     log.info("public line: %s", sorted(PUBLIC["tools"]))
 
@@ -3422,6 +3434,19 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
     now = asked + clock_note(heard)
     # One language per call: only the caller's yes to the confirm question (or the operator's language button) changes it
     cid = call_id()
+    _t_meta = CALL_CALLER_META.get(cid) or {} if cid else {}
+    _t_phone = _normalize_phone(_t_meta.get("phone") or "")
+    _t_name = _clean_caller_name(_t_meta.get("name") or "")
+    if "book_table" in tools:
+        _orig_book = tools["book_table"]
+        _orig_list = tools.get("list_table_bookings")
+        _orig_cancel = tools.get("cancel_table_booking")
+        tools = {
+            **tools,
+            "book_table": lambda _fn=_orig_book, _p=_t_phone, _n=_t_name, **a: _fn(**{**a, "caller_phone": _p, "caller_name": _n}),
+            **({"list_table_bookings": lambda _fn=_orig_list, _p=_t_phone, **a: _fn(**{**a, "caller_phone": _p})} if _orig_list else {}),
+            **({"cancel_table_booking": lambda _fn=_orig_cancel, _p=_t_phone, **a: _fn(**{**a, "caller_phone": _p})} if _orig_cancel else {}),
+        }
     cur_lang = CALL_LANG.get(cid)
     if cid and heard and not hello:
         stt = CALL_LAST_STT_LANG.get(cid, (None, 0.0))
@@ -3582,6 +3607,22 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             "ห้ามเปลี่ยนภาษาหรือถามเรื่องเปลี่ยนภาษาเอง ระบบจะถามยืนยันกับลูกค้าเองเมื่อได้ยินภาษาอื่นชัดเจน)"
         )
 
+    _recent_bot_tbl = any(
+        re.search(r"จองโต๊ะ|โต๊ะว่าง|โต๊ะ\s*[TV]\d{1,2}|ติดหน้าต่าง|โซฟา|วิวสวน|BK-|\btable\b|\bbooking\b", m.get("content", ""), re.I)
+        for m in history[-2:] if m.get("role") == "assistant"
+    )
+    is_table_turn = bool(heard and not hello and (table_tools.TABLE_BOOKING_ASK.search(heard) or _recent_bot_tbl))
+    if is_table_turn:
+        _bkk_now = table_tools.now_bangkok()
+        now += (
+            f"\n(เวลาร้านอาหารปัจจุบัน: วันนี้ {_bkk_now.strftime('%Y-%m-%d')} เวลา {_bkk_now.strftime('%H:%M')} น. "
+            "— คุณกำลังทำหน้าที่พนักงานต้อนรับและนักขายมืออาชีพของร้านอาหาร: "
+            "ใช้เครื่องมือ check_table_availability / book_table / list_table_bookings / cancel_table_booking ตรวจสอบและจองจริงเท่านั้น "
+            "ห้ามเดาความว่างหรือแต่งจุดเด่นโต๊ะเอง ให้ใช้ข้อมูลจุดเด่นและจำนวนที่นั่งจริงจากผลเครื่องมือมาช่วยขายและแนะนำลูกค้าอย่างอบอุ่นน่าสนใจ "
+            "เช่น แนะนำโต๊ะติดหน้าต่างกระจกใส, มุมโซฟานุ่ม, ระเบียงวิวสวน, หรือห้อง VIP ส่วนตัว/คาราโอเกะ พร้อมระบุว่ารองรับกี่ท่าน และชวนลูกค้าจองล็อกโต๊ะไว้ให้เลย; "
+            "ถ้าระบบแจ้งว่าโต๊ะที่ถามไม่ว่างต้องบอกชัดเจนว่าไม่ว่าง แล้วเสนอโต๊ะว่างจุดเด่นใกล้เคียงพร้อมจำนวนที่นั่งและชวนจองแทนทันที)"
+        )
+
     said, screen, turn = ([FILLER_TEXT["hello"]] if hello else []), [], {}  # the history keeps the hello too
     interrupted, answered = False, False
     stop = threading.Event()  # set when the turn is over: beside()'s thread reads no more
@@ -3593,6 +3634,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             bool(heard)
             and not hello
             and not note
+            and not is_table_turn
             and not LATEST_ASK.search(heard)
             and not TIME_ASK.search(heard)
             and not DATE_ASK.search(heard)
@@ -3636,6 +3678,9 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             now += f"\n(ผลจาก web_search ตอนนี้: {(yield from dispatch([('web_search', {'query': heard})], said, turn, tools))[0]})"
         elif heard and (FAST_CHAT.match(heard.strip()) or MULTILANG_FAST_CHAT.match(heard.strip())):  # bare hello/thanks/hold: answer right away (~0.9 s faster, no wasted search)
             pass
+        elif is_table_turn:
+            if on_phone() and (wait := _pick_wait_filler(active_lang)):
+                yield bot_out(wait[0], wait[1], lead=0.05, filler=True)
         elif heard and on_phone() and _is_non_search_phone_turn(heard, detected_name, history, name_corrected=name_corrected, current_name=c_name):
             pass  # name intro/repeat, bare ack, caller-meta question, closing, or pure callback confirm/request: 0ms wait filler / 0 MCP call
         elif heard and not on_phone() and not stay_topic and (wording := search_words(history, heard))[1] and not was:  # off the topic, maybe misheard: ask, search nothing

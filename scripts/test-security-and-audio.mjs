@@ -247,6 +247,10 @@ try {
   assert.ok(serverSrc.includes("/api/internal/idle") && serverSrc.includes("isDirectLoopback"), "server.mjs must restrict /api/internal/idle to loopback");
   const reregIdx = serverSrc.indexOf("/api/internal/sip-reregister");
   assert.ok(reregIdx !== -1 && serverSrc.slice(reregIdx, reregIdx + 250).includes("isDirectLoopback"), "server.mjs must restrict /api/internal/sip-reregister to loopback");
+  for (const tblEp of ["/api/internal/tables/availability", "/api/internal/tables/by-phone", "/api/internal/tables/book", "/api/internal/tables/cancel"]) {
+    const idx = serverSrc.indexOf(tblEp);
+    assert.ok(idx !== -1 && serverSrc.slice(idx, idx + 250).includes("isDirectLoopback"), `server.mjs must restrict ${tblEp} to loopback`);
+  }
   assert.ok(serverSrc.includes("sanitizeStateForViewer"), "server.mjs must sanitize state for viewer mode");
   assert.ok(serverSrc.includes("if (!line || line.aiActive || sip.activeAudioLine !== lineId) return;"), "server.mjs must mute live RTP on AI calls");
   assert.ok(

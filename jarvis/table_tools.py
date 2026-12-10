@@ -1,0 +1,404 @@
+"""Restaurant Table Booking & Availability tools for J.A.R.V.I.S (talks to Node.js TableBookingStore over loopback)."""
+from __future__ import annotations
+
+import datetime
+import os
+import re
+from typing import Any
+from urllib.parse import urlencode
+
+import httpx
+
+CALLCENTER_URL = os.environ.get("CALLCENTER_URL", "http://127.0.0.1:3000").rstrip("/")
+_BKK_TZ = datetime.timezone(datetime.timedelta(hours=7))
+
+TABLE_BOOKING_ASK = re.compile(
+    r"(?:จองโต๊ะ|โต๊ะว่าง|ว่างไหม|โต๊ะไหน|เช็กโต๊ะ|เช็คโต๊ะ|คิวจอง|ยกเลิกจอง|ยกเลิกโต๊ะ|ห้อง\s*vip|ร้านอาหาร|"
+    r"ติดหน้าต่าง|ริมหน้าต่าง|โซฟา|วิวสวน|กี่ที่นั่ง|แนะนำโต๊ะ|นั่งได้กี่คน|"
+    r"โต๊ะ\s*[tv]\d{1,2}|table|book(?:ing)?\s+(?:a\s+)?table|reserve|reservation|ຈອງໂຕະ|ໂຕະວ່າງ|ໂຕະ|"
+    r"订桌|预订|桌子|予約|席|예약|테이블)",
+    re.I,
+)
+
+TABLE_STATUS = {
+    "check_table_availability": "กำลังตรวจสอบโต๊ะว่างให้ครับ",
+    "book_table": "กำลังบันทึกการจองโต๊ะให้ครับ",
+    "list_table_bookings": "กำลังตรวจสอบรายการจองโต๊ะให้ครับ",
+    "cancel_table_booking": "กำลังยกเลิกการจองโต๊ะให้ครับ",
+}
+
+_THAI_NUMS = {
+    "หนึ่ง": 1, "นึง": 1, "เอ็ด": 1,
+    "สอง": 2, "ยี่": 2,
+    "สาม": 3,
+    "สี่": 4,
+    "ห้า": 5,
+    "หก": 6,
+    "เจ็ด": 7,
+    "แปด": 8,
+    "เก้า": 9,
+    "สิบ": 10,
+    "สิบเอ็ด": 11,
+    "สิบสอง": 12,
+}
+
+
+def now_bangkok() -> datetime.datetime:
+    return datetime.datetime.now(_BKK_TZ)
+
+
+def parse_thai_date(raw: str = "", base: datetime.datetime | None = None) -> str:
+    now = base or now_bangkok()
+    s = re.sub(r"\s+", " ", str(raw or "").strip().lower())
+    if not s or s in ("วันนี้", "today", "ມື້ນີ້", "今天", "今日", "오늘"):
+        return now.strftime("%Y-%m-%d")
+    if any(w in s for w in ("พรุ่งนี้", "tomorrow", "ມື້ອື່ນ", "明天", "明日", "내일")):
+        return (now + datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+    if any(w in s for w in ("มะรืน", "day after tomorrow", "ມື້ຮື", "后天", "明後日")):
+        return (now + datetime.timedelta(days=2)).strftime("%Y-%m-%d")
+    if m := re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", s):
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if y > 2400:
+            y -= 543
+        try:
+            return datetime.date(y, mo, d).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    if m := re.search(r"(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?", s):
+        d, mo = int(m.group(1)), int(m.group(2))
+        y = int(m.group(3)) if m.group(3) else now.year
+        if y < 100:
+            y += 2000
+        elif y > 2400:
+            y -= 543
+        try:
+            return datetime.date(y, mo, d).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    return now.strftime("%Y-%m-%d")
+
+
+def _parse_hour_token(tok: str) -> int | None:
+    tok = (tok or "").strip()
+    if tok.isdigit():
+        return int(tok)
+    return _THAI_NUMS.get(tok)
+
+
+def parse_thai_time(raw: str = "", base: datetime.datetime | None = None) -> str:
+    now = base or now_bangkok()
+    s = re.sub(r"\s+", " ", str(raw or "").strip().lower())
+    if not s or s in ("ตอนนี้", "เดี๋ยวนี้", "now", "ຕອນນີ້", "现在", "今", "지금"):
+        return now.strftime("%H:%M")
+    minute = 30 if "ครึ่ง" in s else 0
+    if "เที่ยงคืน" in s:
+        return "00:00"
+    if "เที่ยง" in s:
+        return f"12:{minute:02d}"
+    if m := re.search(r"\b(\d{1,2})[:.](\d{2})\b", s):
+        h, mi = int(m.group(1)), int(m.group(2))
+        if 0 <= h <= 23 and 0 <= mi <= 59:
+            return f"{h:02d}:{mi:02d}"
+    if "บ่ายโมง" in s:
+        return f"13:{minute:02d}"
+    if m := re.search(r"บ่าย\s*(\d{1,2}|[ก-๙]+)", s):
+        h = _parse_hour_token(m.group(1))
+        if h is not None and 1 <= h <= 6:
+            return f"{12 + h:02d}:{minute:02d}"
+    if m := re.search(r"(\d{1,2}|[ก-๙]+)\s*ทุ่ม", s):
+        h = _parse_hour_token(m.group(1))
+        if h is not None and 1 <= h <= 5:
+            return f"{18 + h:02d}:{minute:02d}"
+    if "ทุ่ม" in s:
+        return f"19:{minute:02d}"
+    if m := re.search(r"(\d{1,2}|[ก-๙]+)\s*โมง(?:เย็น)?", s):
+        h = _parse_hour_token(m.group(1))
+        if h is not None:
+            if ("เย็น" in s or "บ่าย" in s) and 1 <= h <= 6:
+                h += 12
+            elif h == 4 and "เย็น" not in s and "เช้า" not in s:
+                pass
+            if 0 <= h <= 23:
+                return f"{h:02d}:{minute:02d}"
+    if m := re.search(r"\b(\d{1,2})\s*(?:น\.|นาฬิกา|pm|am)\b", s):
+        h = int(m.group(1))
+        if "pm" in s and 1 <= h <= 11:
+            h += 12
+        elif "am" in s and h == 12:
+            h = 0
+        if 0 <= h <= 23:
+            return f"{h:02d}:{minute:02d}"
+    if m := re.fullmatch(r"\d{1,2}", s):
+        h = int(s)
+        if 0 <= h <= 23:
+            return f"{h:02d}:{minute:02d}"
+    return now.strftime("%H:%M")
+
+
+def _normalize_party_size(val: Any) -> int:
+    try:
+        n = int(float(str(val or "2").strip()))
+        return max(1, min(30, n))
+    except Exception:
+        return 2
+
+
+def _normalize_zone(raw: str = "") -> str:
+    s = str(raw or "").strip().lower()
+    if any(w in s for w in ("vip", "วีไอพี", "ห้องส่วนตัว")):
+        return "vip"
+    if any(w in s for w in ("outdoor", "นอก", "สวน", "ระเบียง")):
+        return "outdoor"
+    if any(w in s for w in ("indoor", "ในร้าน", "แอร์", "ด้านใน")):
+        return "indoor"
+    return ""
+
+
+def _normalize_table_id(raw: str = "") -> str:
+    s = str(raw or "").strip().upper()
+    m = re.search(r"([TV])\s*[-_ ]?\s*0?(\d{1,2})", s)
+    if m:
+        return f"{m.group(1)}{int(m.group(2)):02d}"
+    return s.replace("โต๊ะ", "").strip()
+
+
+def _http_get(path: str, params: dict[str, Any]) -> dict:
+    qs = urlencode({k: v for k, v in params.items() if v not in ("", None)})
+    with httpx.Client(timeout=5.0) as client:
+        r = client.get(f"{CALLCENTER_URL}{path}?{qs}")
+        return r.json()
+
+
+def _http_post(path: str, body: dict[str, Any]) -> dict:
+    with httpx.Client(timeout=5.0) as client:
+        r = client.post(f"{CALLCENTER_URL}{path}", json=body)
+        return r.json()
+
+
+def _format_table_choice(t: dict[str, Any]) -> str:
+    tid = t.get("id", "")
+    zone = t.get("zoneLabel") or t.get("zone") or ""
+    cap = t.get("capacity", "")
+    hl = str(t.get("highlight") or "").strip()
+    base = f"{tid} ({zone}, {cap} ที่นั่ง)"
+    return f"{base} — {hl}" if hl else base
+
+
+def check_table_availability(date="", time="", party_size=2, table_id="", zone="", preference=""):
+    """Check real-time restaurant table availability, selling points/highlights, and occupied slots."""
+    d_str = parse_thai_date(date)
+    t_str = parse_thai_time(time)
+    size = _normalize_party_size(party_size)
+    tid = _normalize_table_id(table_id)
+    z = _normalize_zone(zone)
+    pref = str(preference or "").strip()
+    try:
+        res = _http_get(
+            "/api/internal/tables/availability",
+            {"date": d_str, "time": t_str, "party_size": size, "table_id": tid, "zone": z, "preference": pref},
+        )
+    except Exception as e:
+        return [], f"ไม่สามารถเชื่อมต่อระบบตรวจสอบโต๊ะได้ชั่วคราว ({type(e).__name__})"
+
+    if not res.get("ok"):
+        sug = res.get("suggestedTables") or []
+        sug_txt = "; ".join(_format_table_choice(t) for t in sug[:4])
+        msg = res.get("error") or "ตรวจสอบโต๊ะไม่สำเร็จ"
+        if sug_txt:
+            msg += f" โต๊ะว่างแนะนำ: {sug_txt}"
+        return [], msg
+
+    avail = res.get("availableTables") or []
+    unavail = res.get("unavailableTables") or []
+    sug = res.get("suggestedTables") or []
+    lines = [res.get("summary") or f"วันที่ {d_str} เวลา {t_str} น."]
+    if tid and not res.get("requestedTableAvailable"):
+        conflict = res.get("conflict") or {}
+        if conflict:
+            lines.append(f"โต๊ะ {tid} ไม่ว่าง มีคิวจองเวลา {conflict.get('startTime', '')}-{conflict.get('endTime', '')} น.")
+        if sug:
+            lines.append("โต๊ะว่างแนะนำที่รองรับได้: " + "; ".join(_format_table_choice(t) for t in sug[:4]))
+        else:
+            lines.append("ไม่มีโต๊ะว่างอื่นในช่วงเวลานี้ครับ")
+    else:
+        if avail:
+            lines.append("โต๊ะว่างและจุดเด่น: " + "; ".join(_format_table_choice(t) for t in avail[:5]))
+        if unavail:
+            lines.append(
+                "โต๊ะที่ไม่ว่าง (ถูกจองแล้ว): "
+                + ", ".join(f"{t['id']} (ติดจอง {t.get('conflict', {}).get('startTime', '')}-{t.get('conflict', {}).get('endTime', '')})" for t in unavail[:6])
+            )
+    card = {
+        "source": "table_booking",
+        "title": f"สถานะโต๊ะว่าง {d_str} เวลา {t_str} น.",
+        "snippet": "\n".join(lines)[:400],
+        "url": None,
+    }
+    return [card], "\n".join(lines)
+
+
+def book_table(customer_name="", phone="", date="", time="", party_size=2, table_id="", zone="", preference="", note="", caller_phone="", caller_name=""):
+    """Book a restaurant table atomically; refuses overlapping slots and suggests highlighted alternatives."""
+    cname = str(customer_name or caller_name or "").strip()
+    cphone = re.sub(r"[^\d+]", "", str(phone or caller_phone or "").strip())
+    if not cname:
+        return [], "ยังไม่ได้จอง กรุณาถามชื่อลูกค้าก่อนทำการจองโต๊ะครับ"
+    if len(cphone) < 9:
+        return [], "ยังไม่ได้จอง กรุณายืนยันเบอร์โทรศัพท์ติดต่อกลับก่อนทำการจองโต๊ะครับ"
+    if not str(time or "").strip():
+        return [], "ยังไม่ได้จอง กรุณาถามเวลาที่ลูกค้าต้องการเข้ามาทานอาหาร (เช่น 18:00 น.) ก่อนครับ"
+    d_str = parse_thai_date(date)
+    t_str = parse_thai_time(time)
+    size = _normalize_party_size(party_size)
+    tid = _normalize_table_id(table_id)
+    z = _normalize_zone(zone)
+    pref = str(preference or "").strip()
+    try:
+        res = _http_post(
+            "/api/internal/tables/book",
+            {
+                "customer_name": cname,
+                "phone": cphone,
+                "date": d_str,
+                "time": t_str,
+                "party_size": size,
+                "table_id": tid,
+                "zone": z,
+                "preference": pref,
+                "note": str(note or "").strip(),
+            },
+        )
+    except Exception as e:
+        return [], f"ไม่สามารถบันทึกลงระบบจองโต๊ะได้ชั่วคราว ({type(e).__name__})"
+
+    if not res.get("ok"):
+        sug = res.get("suggestedTables") or []
+        msg = res.get("error") or "จองโต๊ะไม่สำเร็จ โต๊ะไม่ว่างในช่วงเวลาดังกล่าว"
+        if sug:
+            msg += " โต๊ะว่างแนะนำที่เลือกแทนได้: " + "; ".join(_format_table_choice(t) for t in sug[:4])
+        return [], msg
+
+    bk = res.get("booking") or {}
+    tbl = res.get("table") or {}
+    hl = str(tbl.get("highlight") or "").strip()
+    cap = tbl.get("capacity") or bk.get("partySize", size)
+    hl_part = f" (รองรับ {cap} ที่นั่ง — {hl})" if hl else ""
+    txt = (
+        f"จองโต๊ะสำเร็จแล้ว รหัสจอง {bk.get('id', '')} โต๊ะ {bk.get('tableId', '')} "
+        f"({bk.get('zoneLabel', '')}){hl_part} วันที่ {bk.get('date', d_str)} เวลา {bk.get('startTime', t_str)} ถึง {bk.get('endTime', '')} น. "
+        f"สำหรับ {bk.get('partySize', size)} ท่าน ชื่อผู้จอง {bk.get('customerName', cname)}"
+    )
+    card = {
+        "source": "table_booking",
+        "title": f"จองโต๊ะ {bk.get('tableId', '')} สำเร็จ ({bk.get('id', '')})",
+        "snippet": txt,
+        "url": None,
+    }
+    return [card], txt
+
+
+def list_table_bookings(phone="", caller_phone=""):
+    """List active restaurant bookings for the caller's phone number."""
+    cphone = re.sub(r"[^\d+]", "", str(phone or caller_phone or "").strip())
+    if len(cphone) < 9:
+        return [], "ไม่พบเบอร์โทรสำหรับตรวจสอบคิวจอง กรุณาถามเบอร์โทรลูกค้าครับ"
+    try:
+        res = _http_get("/api/internal/tables/by-phone", {"phone": cphone, "activeOnly": "true"})
+    except Exception as e:
+        return [], f"ไม่สามารถดึงคิวจองได้ชั่วคราว ({type(e).__name__})"
+    bks = res.get("bookings") or []
+    if not bks:
+        return [], "ไม่พบรายการจองโต๊ะที่ยังเปิดอยู่สำหรับเบอร์โทรนี้ครับ"
+    lines = [
+        f"- รหัส {b.get('id')} โต๊ะ {b.get('tableId')} วันที่ {b.get('date')} เวลา {b.get('startTime')}-{b.get('endTime')} น. ({b.get('partySize')} ท่าน สถานะ {b.get('status')})"
+        for b in bks[:5]
+    ]
+    txt = "รายการจองโต๊ะของเบอร์นี้:\n" + "\n".join(lines)
+    return [{"source": "table_booking", "title": "รายการจองโต๊ะของลูกค้า", "snippet": txt, "url": None}], txt
+
+
+def cancel_table_booking(booking_id="", phone="", date="", table_id="", caller_phone=""):
+    """Cancel an active restaurant booking by booking ID or phone/table/date."""
+    cphone = re.sub(r"[^\d+]", "", str(phone or caller_phone or "").strip())
+    bid = str(booking_id or "").strip().upper()
+    tid = _normalize_table_id(table_id)
+    d_str = parse_thai_date(date) if str(date or "").strip() else ""
+    if not bid and len(cphone) < 9:
+        return [], "กรุณาระบุรหัสจองหรือยืนยันเบอร์โทรศัพท์ก่อนยกเลิกการจองโต๊ะครับ"
+    try:
+        res = _http_post(
+            "/api/internal/tables/cancel",
+            {"booking_id": bid, "phone": cphone, "date": d_str, "table_id": tid},
+        )
+    except Exception as e:
+        return [], f"ไม่สามารถยกเลิกการจองโต๊ะได้ชั่วคราว ({type(e).__name__})"
+    if not res.get("ok"):
+        return [], res.get("error") or "ไม่พบรายการจองที่ต้องการยกเลิกครับ"
+    bk = res.get("booking") or {}
+    txt = f"ยกเลิกรายการจอง {bk.get('id', '')} โต๊ะ {bk.get('tableId', '')} วันที่ {bk.get('date', '')} เวลา {bk.get('startTime', '')} น. เรียบร้อยแล้ว โต๊ะกลับมาว่างแล้วครับ"
+    return [{"source": "table_booking", "title": f"ยกเลิกจองโต๊ะ {bk.get('tableId', '')} แล้ว", "snippet": txt, "url": None}], txt
+
+
+def build_table_tool_specs(tool_spec_fn):
+    return [
+        tool_spec_fn(
+            "check_table_availability",
+            "ตรวจสอบโต๊ะอาหารว่างและโต๊ะที่ไม่ว่าง(จองแล้ว) ตามวันที่ เวลา จำนวนคน โซน หรือรหัสโต๊ะ ใช้ทุกครั้งเมื่อลูกค้าถามว่ามีโต๊ะว่างไหมหรือโต๊ะไหนว่าง",
+            {
+                "type": "object",
+                "properties": {
+                    "date": {"type": "string", "description": "วันที่ เช่น วันนี้, พรุ่งนี้, หรือ YYYY-MM-DD"},
+                    "time": {"type": "string", "description": "เวลา เช่น 18:00, หกโมงเย็น, ทุ่มครึ่ง"},
+                    "party_size": {"type": "integer", "description": "จำนวนลูกค้า (คน)"},
+                    "table_id": {"type": "string", "description": "รหัสโต๊ะถ้าระบุ เช่น T01, T03, V01"},
+                    "zone": {"type": "string", "description": "โซนที่ต้องการ เช่น indoor (ในร้าน), outdoor (สวน), vip"},
+                    "preference": {"type": "string", "description": "ความต้องการพิเศษ เช่น ติดหน้าต่าง, โซฟา, วิวสวน, ห้องส่วนตัว, คาราโอเกะ"},
+                },
+                "required": [],
+            },
+        ),
+        tool_spec_fn(
+            "book_table",
+            "จองโต๊ะอาหารให้ลูกค้าและตรวจชนคิวอัตโนมัติ (ถ้าโต๊ะถูกจองแล้วระบบจะปฏิเสธและบอกโต๊ะว่างอื่น) ต้องมีชื่อลูกค้า เบอร์โทร และเวลาก่อนเรียก",
+            {
+                "type": "object",
+                "properties": {
+                    "customer_name": {"type": "string", "description": "ชื่อผู้จอง"},
+                    "phone": {"type": "string", "description": "เบอร์โทรติดต่อกลับ (ถ้าไม่ระบุจะใช้เบอร์สายเข้า)"},
+                    "date": {"type": "string", "description": "วันที่จอง เช่น วันนี้, พรุ่งนี้, YYYY-MM-DD"},
+                    "time": {"type": "string", "description": "เวลาจอง เช่น 18:00, สองทุ่ม"},
+                    "party_size": {"type": "integer", "description": "จำนวนลูกค้า (คน)"},
+                    "table_id": {"type": "string", "description": "รหัสโต๊ะที่ลูกค้าเลือก เช่น T03, V01 (เว้นว่างให้ระบบเลือกโต๊ะว่างที่เหมาะสมอัตโนมัติ)"},
+                    "zone": {"type": "string", "description": "โซนที่ต้องการ เช่น indoor, outdoor, vip"},
+                    "preference": {"type": "string", "description": "จุดเด่นที่ลูกค้าต้องการ เช่น ติดหน้าต่าง, โซฟา, วิวสวน, ห้องส่วนตัว, คาราโอเกะ"},
+                    "note": {"type": "string", "description": "หมายเหตุเพิ่มเติม เช่น ขอโต๊ะริมหน้าต่าง, ฉลองวันเกิด"},
+                },
+                "required": ["time"],
+            },
+        ),
+        tool_spec_fn(
+            "list_table_bookings",
+            "ดูรายการจองโต๊ะอาหารที่ยังเปิดอยู่ของลูกค้าจากเบอร์โทร",
+            {
+                "type": "object",
+                "properties": {
+                    "phone": {"type": "string", "description": "เบอร์โทรลูกค้า (เว้นว่างเพื่อใช้เบอร์สายเข้า)"},
+                },
+                "required": [],
+            },
+        ),
+        tool_spec_fn(
+            "cancel_table_booking",
+            "ยกเลิกการจองโต๊ะอาหารของลูกค้าตามรหัสจองหรือเบอร์โทร/โต๊ะ/วันที่ เพื่อให้โต๊ะกลับมาว่าง",
+            {
+                "type": "object",
+                "properties": {
+                    "booking_id": {"type": "string", "description": "รหัสจอง เช่น BK-20261210-ABCD (ถ้าทราบ)"},
+                    "phone": {"type": "string", "description": "เบอร์โทรผู้จอง"},
+                    "date": {"type": "string", "description": "วันที่จอง"},
+                    "table_id": {"type": "string", "description": "รหัสโต๊ะ เช่น T03"},
+                },
+                "required": [],
+            },
+        ),
+    ]

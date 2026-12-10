@@ -31,6 +31,7 @@ import {
   TriangleAlert,
   UserCheck,
   Users,
+  UtensilsCrossed,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -53,6 +54,7 @@ import { BrainWorkspace } from "@/components/BrainWorkspace";
 import { CallQaDrawer, formatScore, scoreTone, sentimentMeta } from "@/components/CallQaDrawer";
 import { CallbackAlertPanel, CallbackTicketList } from "@/components/CallbackAlertPanel";
 import { CrmWorkspace } from "@/components/CrmWorkspace";
+import { TableBookingWorkspace } from "@/components/TableBookingWorkspace";
 import { AudioBridge } from "@/lib/audio-bridge";
 import { sendBrowserTicketNotification, speakTicketAlert, stopTicketSpeech } from "@/lib/voice-alert";
 import { languageShortLabel } from "@/types/sip";
@@ -99,11 +101,12 @@ const INITIAL_STATE: ConsoleState = {
 };
 
 type RightTab = "callbacks" | "qa" | "callers" | "history";
-type MainView = "console" | "crm" | "analytics" | "brain";
+type MainView = "console" | "crm" | "tables" | "analytics" | "brain";
 
 export default function ConsolePage() {
   const [theme, setTheme] = useState<"dark" | "light">("light");
   const [activeView, setActiveView] = useState<MainView>("console");
+  const [activeTableBookings, setActiveTableBookings] = useState<number>(0);
   const [crmFocusPhone, setCrmFocusPhone] = useState<string | null>(null);
   const [crmSubTab, setCrmSubTab] = useState<"customers" | "tickets">("customers");
   const [voiceAlertEnabled, setVoiceAlertEnabled] = useState(true);
@@ -785,6 +788,19 @@ export default function ConsolePage() {
               </button>
               <button
                 type="button"
+                onClick={() => setActiveView("tables")}
+                className={`cc-btn h-7 px-3 text-xs ${activeView === "tables" ? "cc-btn--tone tone-in" : "border-transparent bg-transparent"}`}
+              >
+                <UtensilsCrossed className="h-3.5 w-3.5" />
+                <span>จองโต๊ะอาหาร</span>
+                {activeTableBookings > 0 && (
+                  <span className="cc-chip tone-in py-0 text-[10px] tabular-nums">
+                    {activeTableBookings}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveView("analytics")}
                 className={`cc-btn h-7 px-3 text-xs ${activeView === "analytics" ? "cc-btn--tone tone-in" : "border-transparent bg-transparent"}`}
               >
@@ -1008,6 +1024,13 @@ export default function ConsolePage() {
               }
             }}
             onOpenQaLog={(_phone, sessionId) => openQaLog(sessionId)}
+          />
+        ) : activeView === "tables" ? (
+          <TableBookingWorkspace
+            readOnly={isReadOnly}
+            syncVersion={syncVersion}
+            onNotify={(m) => setToast(m)}
+            onCountChange={setActiveTableBookings}
           />
         ) : (
           <>
