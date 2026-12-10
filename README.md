@@ -100,8 +100,8 @@ flowchart LR
 - `lib/call-memory.mjs` — เก็บประวัติการสนทนารายเบอร์และสร้างบริบทคุยต่อเนื่อง (`data/call-memory.json`)
 - `lib/call-analyzer.mjs` — วิเคราะห์หลังวางสายผ่าน Ollama Cloud (`deepseek-v4.1-flash`)
 - `jarvis/` — ซอร์สโค้ด **J.A.R.V.I.S Voice Agent** (`voice_agent.py`, `brain_mirror.py`, `brain_pgvector.py`, `config.py`, `grounding.py`, `openthai_asr.py`, `google_tools.py`, `desktop_agent.py`, `static/`) รองรับ STT/TTS หลายภาษา, ตัดคำไทยพจนานุกรมเฉพาะทาง BC + PostgreSQL 18 `pgvector` HNSW Hybrid RRF และ `POST /language`
-- `lib/quality-review-store.mjs` + `lib/quality-reviewer.mjs` — ตัวตั้งเวลาตรวจคุณภาพสายใหม่ทุก 5 นาที (`data/quality-reviews.json`), คัดช่องว่างความรู้จากบทสนทนาจริงและ `Brain Miss Log`, พร้อม API ตอบสอนกลับเข้าสมอง BC ทันที
-- `src/components/JeadInfoRequestPanel.tsx` — แผงหน้าแรก (`ศูนย์รับสาย`) แสดงสถานะตรวจทุก 5 นาทีและรายการคำถามที่ AI ต้องการข้อมูลเพิ่มจากลุงจืด
+- `lib/quality-review-store.mjs` + `lib/quality-reviewer.mjs` — ตัวตั้งเวลาตรวจคุณภาพสายใหม่ทุก 5 นาที (`data/quality-reviews.json`) แบบประหยัด Token 3 ระดับ (ใช้ผล `missingInfo` ร่วมกับ Post-Call QA ฟรี, ข้ามสายสั้น/ปกติที่ AI ตอบจบแล้ว, และรวมสายต้องสงสัยที่เหลือยิง LLM รอบเดียวต่อรอบ 5 นาที), คัดช่องว่างความรู้จากบทสนทนาจริงและ `Brain Miss Log`, พร้อม API ตอบสอนกลับเข้าสมอง BC ทันที
+- `src/components/JeadInfoRequestPanel.tsx` — แผงหน้าแรก (`ศูนย์รับสาย`) แสดงสถานะตรวจทุก 5 นาที, ป้าย **ประหยัด Token**, ประวัติตรวจย่อรอบว่าง, และรายการคำถามที่ AI ต้องการข้อมูลเพิ่มจากลุงจืด
 - `lib/brain-store.mjs` + `lib/brain-pgvector.mjs` — คลังความรู้ **สมอง BC** ฝั่ง Node.js (Hot-Reload + Hybrid Search ผ่าน `pgvector` + ล็อกโซน `user` สำหรับผู้ชม)
 - `docker-compose.brain.yml` + `scripts/sync-brain-pgvector.py` — คอนเทนเนอร์ PostgreSQL 18 (`pgvector/pgvector:0.8.6-pg18`, พอร์ต `127.0.0.1:5446`) และสคริปต์สร้างดัชนี/ทดสอบความแม่นยำ 30 คำถาม (`--benchmark`)
 - `src/` — หน้าจอ **ระบบ BC Call Center** (ค่าเริ่มต้น **โหมดสว่าง** สลับมืด/สว่างได้, Motion Graphic, แผง 5 คู่สายพร้อมปุ่มสลับภาษากลางสาย, ลิ้นชักผล QA และ **CRM Workspace**)

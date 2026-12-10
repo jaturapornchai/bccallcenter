@@ -11,6 +11,7 @@ import {
   Send,
   Sparkles,
   X,
+  Zap,
 } from "lucide-react";
 
 export interface QualityInfoRequest {
@@ -36,8 +37,20 @@ export interface QualityRunHistory {
   scannedCalls: number;
   analyzedCalls: number;
   newRequests: number;
+  llmCalls?: number;
+  tokensUsed?: number;
+  skippedZeroTokenCalls?: number;
+  reusedQaCalls?: number;
+  idleChecks?: number;
   status: string;
   message: string;
+}
+
+export interface QualityTokenStats {
+  totalLlmCalls: number;
+  totalTokensUsed: number;
+  totalZeroTokenSkipped: number;
+  totalReusedQa: number;
 }
 
 export interface QualityOverview {
@@ -49,6 +62,10 @@ export interface QualityOverview {
     scannedCalls: number;
     analyzedCalls: number;
     newRequests: number;
+    llmCalls?: number;
+    tokensUsed?: number;
+    skippedZeroTokenCalls?: number;
+    reusedQaCalls?: number;
     status: string;
     message: string;
   } | null;
@@ -56,6 +73,7 @@ export interface QualityOverview {
   requests: QualityInfoRequest[];
   openCount: number;
   answeredCount: number;
+  tokenStats?: QualityTokenStats;
 }
 
 export interface JeadInfoRequestPanelProps {
@@ -210,6 +228,8 @@ export function JeadInfoRequestPanel({ readOnly, syncVersion, onNotify }: JeadIn
   const history = overview?.runHistory || [];
   const intervalMin = overview?.intervalMin || 5;
   const hasOpen = openRequests.length > 0;
+  const lastTokens = Number(overview?.lastRunSummary?.tokensUsed) || 0;
+  const tokenStats = overview?.tokenStats;
 
   return (
     <section
@@ -238,6 +258,19 @@ export function JeadInfoRequestPanel({ readOnly, syncVersion, onNotify }: JeadIn
               {overview?.lastRunAt && (
                 <span className="cc-chip tone-idle font-mono tabular-nums">
                   ตรวจล่าสุด {fmtShortTime(overview.lastRunAt)}
+                </span>
+              )}
+              {overview?.lastRunAt && (
+                <span
+                  className={`cc-chip font-mono tabular-nums ${lastTokens === 0 ? "tone-in" : "tone-idle"}`}
+                  title={
+                    tokenStats
+                      ? `ยิง AI สะสม ${tokenStats.totalLlmCalls} ครั้ง • ใช้ ${tokenStats.totalTokensUsed} tok • ข้ามฟรี ${tokenStats.totalZeroTokenSkipped} สาย`
+                      : "โหมดประหยัด Token"
+                  }
+                >
+                  <Zap className="h-3 w-3" aria-hidden="true" />
+                  <span>ประหยัด Token • {lastTokens} tok</span>
                 </span>
               )}
               {hasOpen ? (
@@ -415,11 +448,20 @@ export function JeadInfoRequestPanel({ readOnly, syncVersion, onNotify }: JeadIn
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-[11px] tabular-nums cc-dim">{fmtShortTime(h.at)}</span>
                     <span className="cc-text">{h.message}</span>
+                    {(h.idleChecks ?? 0) > 1 && (
+                      <span className="cc-chip tone-idle font-mono text-[10px] tabular-nums">
+                        {h.idleChecks} รอบว่าง
+                      </span>
+                    )}
                   </div>
-                  <div className="flex items-center gap-1.5 text-[11px] tabular-nums cc-muted">
-                    <span>ตรวจสายใหม่ {h.analyzedCalls}</span>
+                  <div className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums cc-muted">
+                    <span>ตรวจ {h.analyzedCalls}</span>
                     <span>•</span>
-                    <span>พบขาดข้อมูล {h.newRequests}</span>
+                    <span>ฟรี {h.skippedZeroTokenCalls ?? 0}</span>
+                    <span>•</span>
+                    <span>{h.tokensUsed ?? 0} tok</span>
+                    <span>•</span>
+                    <span>พบขาด {h.newRequests}</span>
                   </div>
                 </div>
               ))}

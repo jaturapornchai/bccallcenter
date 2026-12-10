@@ -3,7 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { QualityReviewStore } from "../lib/quality-review-store.mjs";
-import { runQualityReviewCycle } from "../lib/quality-reviewer.mjs";
+import {
+  classifySessionLocally,
+  compactSessionForBatch,
+  runQualityReviewCycle,
+} from "../lib/quality-reviewer.mjs";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "bc-quality-test-"));
 const storePath = path.join(tmpDir, "quality-reviews.json");
@@ -36,66 +40,248 @@ try {
   assert.equal(r1Dup.request.priority, "high", "priority should escalate on duplicate high");
   assert.deepEqual(r1Dup.request.sourceSessionIds, ["sess-1", "sess-2"]);
 
-  // 2. Fallback review cycle detects unreviewed call hitting "ยังไม่มีข้อมูลยืนยัน" & unreviewed miss log
-  const mockMemory = {
-    listCallLogs() {
-      return [
-        {
-          sessionId: "sess-new-abstain",
-          startedAt: new Date().toISOString(),
-          endedAt: new Date().toISOString(),
-          durationSec: 25,
-          messages: [
-            { role: "caller", text: "มีเมนูเจบริการไหมครับ" },
-            { role: "ai", text: "ส่วนนี้ผมยังไม่มีข้อมูลยืนยันในระบบครับ" },
-          ],
+  // 2. Local classifier checks (Tier 0A / 0B / 0C / defer)
+  assert.equal(
+    classifySessionLocally({
+      sessionId: "s-defer",
+      analysisStatus: "analyzing",
+      messages: [
+        { role: "caller", text: "สอบถามระบบบัญชีครับ" },
+        { role: "ai", text: "ยินดีครับ" },
+      ],
+    }).action,
+    "defer"
+  );
+
+  assert.equal(
+    classifySessionLocally({
+      sessionId: "s-triv",
+      messages: [
+        { role: "caller", text: "ฮัลโหลครับ" },
+        { role: "ai", text: "สวัสดีครับ" },
+      ],
+    }).action,
+    "trivial_skip"
+  );
+
+  assert.equal(
+    classifySessionLocally({
+      sessionId: "s-clean",
+      analysisStatus: "done",
+      analysis: { aiQualityScore: 9, resolved: true, needsHumanFollowUp: false },
+      messages: [
+        { role: "caller", text: "สอบถามเรื่องจองโต๊ะ 4 ท่านครับ" },
+        { role: "ai", text: "จองโต๊ะ T03 ริมหน้าต่าง 4 ท่านเรียบร้อยครับ" },
+      ],
+    }).action,
+    "clean_qa_skip"
+  );
+
+  // 3. Zero-token cycle: reused_qa (2) + trivial_skip (1) + clean_qa_skip (1) + defer (1) + Brain Miss Log (1)
+  const nowIso = new Date().toISOString();
+  let unexpectedFetchCount = 0;
+  const zeroTokenSessions = [
+    {
+      sessionId: "sess-qa-miss",
+      startedAt: nowIso,
+      endedAt: nowIso,
+      durationSec: 32,
+      analysisStatus: "done",
+      analysis: {
+        aiQualityScore: 5,
+        resolved: false,
+        missingInfo: {
+          title: "เมนูเจตามเทศกาล",
+          question: "มีเมนูเจบริการไหมครับ",
+          reason: "AI ยังไม่มีข้อมูลเมนูเจจากร้าน",
+          neededInfo: "ขอรายการอาหารเจและราคา",
+          category: "จองโต๊ะ/ร้านอาหาร",
+          priority: "high",
         },
-      ];
+      },
+      messages: [
+        { role: "caller", text: "มีเมนูเจบริการไหมครับ" },
+        { role: "ai", text: "ขออภัยยังไม่มีข้อมูลเมนูเจครับ" },
+      ],
     },
-  };
-  const mockBrain = {
-    getMissLog() {
+    {
+      sessionId: "sess-qa-null",
+      startedAt: nowIso,
+      endedAt: nowIso,
+      durationSec: 25,
+      analysisStatus: "done",
+      analysis: { aiQualityScore: 9, resolved: true, missingInfo: null },
+      messages: [
+        { role: "caller", text: "จองโต๊ะริมน้ำ 2 ท่านครับ" },
+        { role: "ai", text: "จองโต๊ะ T07 ริมสวนน้ำให้แล้วครับ" },
+      ],
+    },
+    {
+      sessionId: "sess-trivial",
+      startedAt: nowIso,
+      endedAt: nowIso,
+      durationSec: 5,
+      messages: [
+        { role: "caller", text: "สวัสดีครับ" },
+        { role: "ai", text: "สวัสดีครับ" },
+      ],
+    },
+    {
+      sessionId: "sess-clean-qa",
+      startedAt: nowIso,
+      endedAt: nowIso,
+      durationSec: 22,
+      analysisStatus: "done",
+      analysis: { aiQualityScore: 9, resolved: true, needsHumanFollowUp: false },
+      messages: [
+        { role: "caller", text: "ร้านมีที่จอดรถกี่คันครับ" },
+        { role: "ai", text: "มีที่จอดรถกว้างขวางหน้าร้านให้บริการครับ" },
+      ],
+    },
+    {
+      sessionId: "sess-analyzing",
+      startedAt: nowIso,
+      endedAt: nowIso,
+      durationSec: 40,
+      analysisStatus: "analyzing",
+      messages: [
+        { role: "caller", text: "สอบถามโปรโมชั่นเดือนนี้ครับ" },
+        { role: "ai", text: "ขอตรวจสอบสักครู่ครับ" },
+      ],
+    },
+  ];
+
+  const zeroRes = await runQualityReviewCycle({
+    callMemory: { listCallLogs: () => zeroTokenSessions },
+    brainStore: {
+      getMissLog: () => ({
+        items: [{ query: "ค่าบริการรายปีแพ็กเกจองค์กร", rawKey: "ค่าบริการรายปีแพ็กเกจองค์กร", count: 2 }],
+      }),
+    },
+    qualityStore: store,
+    ollamaApiKey: "dummy-key-should-not-fire",
+    intervalMs: 5 * 60_000,
+    fetchImpl: async () => {
+      unexpectedFetchCount += 1;
+      throw new Error("Should not invoke LLM for Tier 0 / deferred sessions");
+    },
+  });
+  assert.equal(unexpectedFetchCount, 0, "Tier 0 must use 0 LLM calls");
+  assert.equal(zeroRes.llmCalls, 0);
+  assert.equal(zeroRes.tokensUsed, 0);
+  assert.equal(zeroRes.reusedQaCalls, 2);
+  assert.equal(zeroRes.skippedZeroTokenCalls, 4);
+  assert.equal(zeroRes.analyzedCalls, 4);
+  assert.equal(zeroRes.newRequests, 2, "1 from reused_qa + 1 from miss log");
+  assert.equal(store.isSessionReviewed("sess-analyzing"), false, "deferred call must stay unreviewed");
+
+  // 4. Batched LLM review for multiple suspect calls -> 1 single HTTP request + 210 tokens
+  let batchFetchCount = 0;
+  const suspectSessions = [
+    {
+      sessionId: "sess-batch-1",
+      startedAt: nowIso,
+      endedAt: nowIso,
+      durationSec: 35,
+      analysisStatus: "done",
+      analysis: { aiQualityScore: 6, resolved: false, aiCoachingTip: "ข้อมูลยังไม่ชัด" },
+      messages: [
+        { role: "caller", text: "เปิดใบกำกับภาษีเต็มรูปแบบออนไลน์ได้ไหมครับ เบอร์ 081-234-5678" },
+        { role: "ai", text: "เรื่องนี้ผมยังไม่แน่ใจนโยบายครับ" },
+      ],
+    },
+    {
+      sessionId: "sess-batch-2",
+      startedAt: nowIso,
+      endedAt: nowIso,
+      durationSec: 28,
+      messages: [
+        { role: "caller", text: "อยากสอบถามห้อง VIP มีคาราโอเกะไหมครับ" },
+        { role: "ai", text: "ห้อง VIP มีความเป็นส่วนตัวเหมาะกับงานเลี้ยงครับ" },
+      ],
+    },
+  ];
+  const compactedPreview = compactSessionForBatch(suspectSessions[0]);
+  assert.ok(!compactedPreview.includes("081-234-5678"), "phone numbers must be masked before prompt");
+  assert.ok(compactedPreview.includes("XXX-XXX-5678"));
+
+  const batchRes = await runQualityReviewCycle({
+    callMemory: { listCallLogs: () => suspectSessions },
+    brainStore: null,
+    qualityStore: store,
+    ollamaApiKey: "test-key",
+    intervalMs: 5 * 60_000,
+    fetchImpl: async () => {
+      batchFetchCount += 1;
       return {
-        items: [
-          { query: "ค่าบริการรายปีแพ็กเกจองค์กร", rawKey: "ค่าบริการรายปีแพ็กเกจองค์กร", count: 2 },
-        ],
+        ok: true,
+        async json() {
+          return {
+            prompt_eval_count: 140,
+            eval_count: 70,
+            message: {
+              content: JSON.stringify({
+                items: [
+                  {
+                    id: "sess-batch-1",
+                    need: true,
+                    title: "ขั้นตอนออกใบกำกับภาษีเต็มรูปออนไลน์",
+                    q: "เปิดใบกำกับภาษีเต็มรูปแบบออนไลน์ได้ไหม",
+                    reason: "AI ตอบว่ายังไม่แน่ใจนโยบาย",
+                    needInfo: "ขอนโยบายและช่องทางออก e-Tax / ใบกำกับภาษีเต็มรูปจากลุงจืด",
+                    cat: "นโยบายร้าน",
+                    pri: "high",
+                  },
+                  { id: "sess-batch-2", need: false },
+                ],
+              }),
+            },
+          };
+        },
       };
     },
-  };
-
-  const summary = await runQualityReviewCycle({
-    callMemory: mockMemory,
-    brainStore: mockBrain,
-    qualityStore: store,
-    ollamaApiKey: "", // exercises deterministic abstain fallback cleanly
-    intervalMs: 5 * 60_000,
   });
-  assert.equal(summary.analyzedCalls, 1);
-  assert.equal(summary.newRequests, 2, "must detect both call abstain and brain miss log gap");
+  assert.equal(batchFetchCount, 1, "2 suspect calls must merge into 1 batched LLM request");
+  assert.equal(batchRes.llmCalls, 1);
+  assert.equal(batchRes.tokensUsed, 210);
+  assert.equal(batchRes.analyzedCalls, 2);
+  assert.equal(batchRes.newRequests, 1);
 
-  // Running a second time with same sessions/misses must not re-review or duplicate
-  const summary2 = await runQualityReviewCycle({
-    callMemory: mockMemory,
-    brainStore: mockBrain,
+  // 5. Idle history dedup: two empty runs collapse into single entry with idleChecks === 2
+  await runQualityReviewCycle({
+    callMemory: { listCallLogs: () => [] },
+    brainStore: null,
     qualityStore: store,
-    ollamaApiKey: "",
-    intervalMs: 5 * 60_000,
+    ollamaApiKey: "test-key",
   });
-  assert.equal(summary2.analyzedCalls, 0);
-  assert.equal(summary2.newRequests, 0);
+  await runQualityReviewCycle({
+    callMemory: { listCallLogs: () => [] },
+    brainStore: null,
+    qualityStore: store,
+    ollamaApiKey: "test-key",
+  });
+  const ovIdle = store.getOverview({ intervalMin: 5 });
+  assert.equal(ovIdle.runHistory[0].idleChecks, 2);
+  assert.equal(ovIdle.tokenStats.totalLlmCalls, 1);
+  assert.equal(ovIdle.tokenStats.totalTokensUsed, 210);
+  assert.equal(ovIdle.tokenStats.totalZeroTokenSkipped, 4);
+  assert.equal(ovIdle.tokenStats.totalReusedQa, 2);
 
-  // 3. Viewer sanitization scrubs phone numbers
+  // 6. Viewer sanitization scrubs phone numbers & customer PII while keeping "ลุงจืด"
   store.upsertRequest({
     title: "เบอร์ติดต่อ 081-999-8888",
-    question: "ขอเบอร์คุณสมชาย 081-999-8888",
-    neededInfo: "ยืนยันเบอร์ 081-999-8888",
+    question: "ขอเบอร์คุณสมชาย 081-999-8888 จากลุงจืด",
+    neededInfo: "ยืนยันเบอร์ 081-999-8888 จากลุงจืด",
   });
   const ov = store.getOverview({ intervalMin: 5 });
-  assert.equal(ov.openCount, 4);
-  const viewer = store.sanitizeOverviewForViewer(ov, { secretNames: ["สมชาย"] });
+  assert.equal(ov.openCount, 5);
+  const viewer = store.sanitizeOverviewForViewer(ov, { secretNames: ["สมชาย", "ลุงจืด"] });
   assert.ok(viewer.requests.every((r) => !r.question.includes("081-999-8888")));
+  assert.ok(viewer.requests.some((r) => r.question.includes("จากลุงจืด")));
+  assert.ok(!viewer.requests.some((r) => r.question.includes("สมชาย")));
+  assert.equal(viewer.tokenStats.totalTokensUsed, 210);
 
-  // 4. Answer & Dismiss lifecycle
+  // 7. Answer & Dismiss lifecycle
   const ans = store.answerRequest(r1.request.id, {
     answerText: "วันอาทิตย์เปิด 10:00-22:00 น. ครับ",
     answeredBy: "ลุงจืด",
@@ -104,10 +290,10 @@ try {
   assert.equal(ans.ok, true);
   assert.equal(ans.request.status, "answered");
 
-  const dis = store.dismissRequest(ov.requests[3].id, "ลุงจืด");
+  const dis = store.dismissRequest(ov.requests.find((r) => r.status === "open" && r.id !== r1.request.id).id, "ลุงจืด");
   assert.equal(dis.ok, true);
   assert.equal(dis.request.status, "dismissed");
-  assert.equal(store.getOverview({ intervalMin: 5 }).openCount, 2);
+  assert.equal(store.getOverview({ intervalMin: 5 }).openCount, 3);
 
   console.log("ALL_QUALITY_REVIEW_TESTS_PASSED");
 } finally {
