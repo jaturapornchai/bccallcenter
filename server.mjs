@@ -139,6 +139,21 @@ app.prepare().then(async () => {
     }
   }
 
+  function broadcastTableEvent(alert) {
+    if (!alert) return;
+    const adminPayload = JSON.stringify({ type: "table_event", alert, ts: Date.now() });
+    const viewerPayload = JSON.stringify({
+      type: "table_event",
+      alert: tableStore.sanitizeAlertForViewer(alert),
+      ts: Date.now(),
+    });
+    for (const client of wss.clients) {
+      if (client.readyState === 1) {
+        client.send(client.isAdmin ? adminPayload : viewerPayload);
+      }
+    }
+  }
+
   const server = http.createServer(async (req, res) => {
     if (req.headers["next-action"]) {
       return sendJson(res, 404, { ok: false, error: "Not Found" });
@@ -231,6 +246,7 @@ app.prepare().then(async () => {
           source: "ai_phone",
         });
         if (result.ok) {
+          broadcastTableEvent(result.alert);
           broadcastDataSync(
             "tables",
             `J.A.R.V.I.S รับสายจองโต๊ะ ${result.booking.tableId} (${result.booking.startTime})`
@@ -255,6 +271,7 @@ app.prepare().then(async () => {
           tableId: body.table_id || body.tableId || "",
         });
         if (result.ok) {
+          broadcastTableEvent(result.alert);
           broadcastDataSync("tables", `J.A.R.V.I.S ยกเลิกจองโต๊ะ ${result.booking.tableId}`);
         }
         return sendJson(res, result.status || (result.ok ? 200 : 400), result);
@@ -679,6 +696,7 @@ app.prepare().then(async () => {
         const body = await readJsonBody(req);
         const result = tableStore.createBooking({ ...body, source: "manual" });
         if (result.ok) {
+          broadcastTableEvent(result.alert);
           broadcastDataSync(
             "tables",
             `${getActorLabel(session.name)}จองโต๊ะ ${result.booking.tableId} (${result.booking.startTime})`,
@@ -709,6 +727,7 @@ app.prepare().then(async () => {
             ? tableStore.cancelBooking({ bookingId })
             : tableStore.updateBooking(bookingId, await readJsonBody(req));
         if (result.ok) {
+          broadcastTableEvent(result.alert);
           broadcastDataSync(
             "tables",
             `${getActorLabel(session.name)}อัปเดตโต๊ะ ${result.booking.tableId} (${result.booking.status})`,
@@ -742,6 +761,26 @@ app.prepare().then(async () => {
           );
         }
         return sendJson(res, 200, result);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    if (urlPath === "/api/tables/alerts/ack" && req.method === "POST") {
+      const session = verifySessionFromCookieHeader(req.headers.cookie || "");
+      if (!session?.isAdmin) {
+        return sendJson(res, 403, { ok: false, error: "สงวนสิทธิ์การกดรับทราบเฉพาะผู้ดูแลระบบ" });
+      }
+      try {
+        const body = await readJsonBody(req);
+        const actor = session.name || session.email || "ผู้ดูแล";
+        const result = body.all
+          ? tableStore.acknowledgeAllAlerts(actor)
+          : tableStore.acknowledgeAlert(body.id || "", actor);
+        if (result.ok) {
+          broadcastDataSync("tables", `${getActorLabel(session.name)}กดรับทราบแจ้งเตือนโต๊ะแล้ว`, null, session.email);
+        }
+        return sendJson(res, result.status || (result.ok ? 200 : 400), result);
       } catch (err) {
         return sendJson(res, 400, { ok: false, error: err.message });
       }

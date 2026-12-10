@@ -13,12 +13,52 @@ CALLCENTER_URL = os.environ.get("CALLCENTER_URL", "http://127.0.0.1:3000").rstri
 _BKK_TZ = datetime.timezone(datetime.timedelta(hours=7))
 
 TABLE_BOOKING_ASK = re.compile(
-    r"(?:จองโต๊ะ|โต๊ะว่าง|ว่างไหม|โต๊ะไหน|เช็กโต๊ะ|เช็คโต๊ะ|คิวจอง|ยกเลิกจอง|ยกเลิกโต๊ะ|ห้อง\s*vip|ร้านอาหาร|"
-    r"ติดหน้าต่าง|ริมหน้าต่าง|โซฟา|วิวสวน|กี่ที่นั่ง|แนะนำโต๊ะ|นั่งได้กี่คน|"
+    r"(?:จองโต๊ะ|โต๊ะว่าง|ว่างไหม|โต๊ะไหน|เช็กโต๊ะ|เช็คโต๊ะ|คิวจอง|ยกเลิกจอง|ยกเลิกโต๊ะ|ยกเลิกคิว|ยกเลิกการจอง|"
+    r"(?:จอง|ออก|เช็ก|เช็ค|ยกเลิก|แคนเซิล|เปลี่ยน|เลื่อน).{0,18}(?:โต๊ะ|ห้อง\s*วี|ห้อง\s*vip|คิว)|"
+    r"(?:โต๊ะ|ห้อง\s*วี|ห้อง\s*vip|คิว).{0,18}(?:ว่าง|จอง|ยกเลิก|แคนเซิล|เปลี่ยน|เลื่อน|กี่)|"
+    r"ห้อง\s*vip|ห้อง\s*วีไอพี|ห้อง\s*วี\s*0?[12]|ร้านอาหาร|ติดหน้าต่าง|ริมหน้าต่าง|โซฟา|วิวสวน|กี่ที่นั่ง|แนะนำโต๊ะ|นั่งได้กี่คน|"
     r"โต๊ะ\s*[tv]\d{1,2}|table|book(?:ing)?\s+(?:a\s+)?table|reserve|reservation|ຈອງໂຕະ|ໂຕະວ່າງ|ໂຕະ|"
     r"订桌|预订|桌子|予約|席|예약|테이블)",
     re.I,
 )
+
+TABLE_CANCEL_ASK = re.compile(
+    r"(?:ยกเลิก|แคนเซิล|cancel).{0,20}(?:โต๊ะ|ห้อง|จอง|คิว|เลย|ก่อน|ให้|นะ|ครับ|ค่ะ)|"
+    r"^(?:ขอ)?(?:ยกเลิก|แคนเซิล)(?:เลย|ก่อน|ครับ|ค่ะ|ด้วย|ให้หน่อย)?$",
+    re.I,
+)
+
+
+def _thai_clock_hint(hhmm: str = "") -> str:
+    """Convert HH:MM into clear spoken Thai clock wording (e.g. 19:00 -> หนึ่งทุ่ม) so TTS never misreads hours."""
+    m = re.match(r"^\s*(\d{1,2}):(\d{2})\s*$", str(hhmm or ""))
+    if not m:
+        return ""
+    h, mi = int(m.group(1)), int(m.group(2))
+    if not (0 <= h <= 23 and 0 <= mi <= 59):
+        return ""
+    half = "ครึ่ง" if mi == 30 else (f" {mi} นาที" if mi else "")
+    thai_h = {
+        1: "หนึ่ง", 2: "สอง", 3: "สาม", 4: "สี่", 5: "ห้า", 6: "หก",
+        7: "เจ็ด", 8: "แปด", 9: "เก้า", 10: "สิบ", 11: "สิบเอ็ด", 12: "สิบสอง",
+    }
+    if h == 0:
+        return "เที่ยงคืน" + half
+    if h == 12:
+        return "เที่ยง" + half
+    if 1 <= h <= 5:
+        return f"ตี{thai_h[h]}{half}"
+    if 6 <= h <= 11:
+        return f"{thai_h[h]}โมง{half}"
+    if h == 13:
+        return "บ่ายโมง" + half
+    if 14 <= h <= 15:
+        return f"บ่าย{thai_h[h - 12]}{half}"
+    if 16 <= h <= 18:
+        return f"{thai_h[h - 12]}โมงเย็น{half}"
+    if 19 <= h <= 23:
+        return f"{thai_h[h - 18]}ทุ่ม{half}"
+    return f"{h:02d}:{mi:02d}"
 
 TABLE_STATUS = {
     "check_table_availability": "กำลังตรวจสอบโต๊ะว่างให้ครับ",
@@ -311,10 +351,17 @@ def book_table(customer_name="", phone="", date="", time="", party_size=2, table
     hl = str(tbl.get("highlight") or "").strip()
     cap = tbl.get("capacity") or bk.get("partySize", size)
     hl_part = f" (รองรับ {cap} ที่นั่ง — {hl})" if hl else ""
+    st = bk.get("startTime", t_str)
+    et = bk.get("endTime", "")
+    st_h = _thai_clock_hint(st)
+    et_h = _thai_clock_hint(et)
+    st_disp = f"{st} น. ({st_h})" if st_h else f"{st} น."
+    et_disp = f"{et} น. ({et_h})" if et_h else (f"{et} น." if et else "")
     txt = (
         f"จองโต๊ะสำเร็จแล้ว โต๊ะ {bk.get('tableId', '')} "
-        f"({bk.get('zoneLabel', '')}){hl_part} วันที่ {bk.get('date', d_str)} เวลา {bk.get('startTime', t_str)} ถึง {bk.get('endTime', '')} น. "
-        f"สำหรับ {bk.get('partySize', size)} ท่าน ชื่อผู้จอง {bk.get('customerName', cname)}"
+        f"({bk.get('zoneLabel', '')}){hl_part} วันที่ {bk.get('date', d_str)} เวลา {st_disp}"
+        + (f" ถึง {et_disp}" if et_disp else "")
+        + f" สำหรับ {bk.get('partySize', size)} ท่าน ชื่อผู้จอง {bk.get('customerName', cname)}"
     )
     card = {
         "source": "table_booking",
@@ -337,10 +384,16 @@ def list_table_bookings(phone="", caller_phone=""):
     bks = res.get("bookings") or []
     if not bks:
         return [], "ไม่พบรายการจองโต๊ะที่ยังเปิดอยู่สำหรับเบอร์โทรนี้ครับ"
-    lines = [
-        f"- โต๊ะ {b.get('tableId')} ({b.get('zoneLabel', '')}) วันที่ {b.get('date')} เวลา {b.get('startTime')}-{b.get('endTime')} น. ({b.get('partySize')} ท่าน ชื่อผู้จอง {b.get('customerName', '')})"
-        for b in bks[:5]
-    ]
+    lines = []
+    for b in bks[:5]:
+        st = b.get("startTime", "")
+        et = b.get("endTime", "")
+        st_h = _thai_clock_hint(st)
+        et_h = _thai_clock_hint(et)
+        t_txt = f"{st} ({st_h}) - {et} ({et_h}) น." if st_h and et_h else f"{st}-{et} น."
+        lines.append(
+            f"- โต๊ะ {b.get('tableId')} ({b.get('zoneLabel', '')}) วันที่ {b.get('date')} เวลา {t_txt} ({b.get('partySize')} ท่าน ชื่อผู้จอง {b.get('customerName', '')})"
+        )
     txt = "รายการจองโต๊ะของเบอร์นี้:\n" + "\n".join(lines)
     return [{"source": "table_booking", "title": "รายการจองโต๊ะของลูกค้า", "snippet": txt, "url": None}], txt
 
@@ -363,7 +416,10 @@ def cancel_table_booking(booking_id="", phone="", date="", table_id="", caller_p
     if not res.get("ok"):
         return [], res.get("error") or "ไม่พบรายการจองที่ต้องการยกเลิกครับ"
     bk = res.get("booking") or {}
-    txt = f"ยกเลิกการจองโต๊ะ {bk.get('tableId', '')} วันที่ {bk.get('date', '')} เวลา {bk.get('startTime', '')} น. เรียบร้อยแล้ว โต๊ะกลับมาว่างแล้วครับ"
+    st = bk.get("startTime", "")
+    st_h = _thai_clock_hint(st)
+    st_disp = f"{st} น. ({st_h})" if st_h else f"{st} น."
+    txt = f"ยกเลิกการจองโต๊ะ {bk.get('tableId', '')} วันที่ {bk.get('date', '')} เวลา {st_disp} เรียบร้อยแล้ว โต๊ะกลับมาว่างแล้วครับ"
     return [{"source": "table_booking", "title": f"ยกเลิกจองโต๊ะ {bk.get('tableId', '')} แล้ว", "snippet": txt, "url": None}], txt
 
 

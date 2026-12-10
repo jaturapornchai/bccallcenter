@@ -56,7 +56,13 @@ import { CallbackAlertPanel, CallbackTicketList } from "@/components/CallbackAle
 import { CrmWorkspace } from "@/components/CrmWorkspace";
 import { TableBookingWorkspace } from "@/components/TableBookingWorkspace";
 import { AudioBridge } from "@/lib/audio-bridge";
-import { sendBrowserTicketNotification, speakTicketAlert, stopTicketSpeech } from "@/lib/voice-alert";
+import {
+  sendBrowserTicketNotification,
+  speakTableAlert,
+  speakTicketAlert,
+  stopTicketSpeech,
+} from "@/lib/voice-alert";
+import type { TableAlertEvent } from "@/lib/voice-alert";
 import { languageShortLabel } from "@/types/sip";
 import type { CallHistoryEntry, CallLogEntry, CallerRecord, ConsoleState, CrmState, CrmTicket, SipLine } from "@/types/sip";
 
@@ -133,6 +139,7 @@ export default function ConsolePage() {
   const [wsEpoch, setWsEpoch] = useState(0);
   const [wsLatencyMs, setWsLatencyMs] = useState<number | null>(null);
   const [syncVersion, setSyncVersion] = useState(0);
+  const [latestTableEvent, setLatestTableEvent] = useState<TableAlertEvent | null>(null);
   const [reregistering, setReregistering] = useState(false);
   const [meters, setMeters] = useState<Record<number, { in: number; out: number }>>({});
 
@@ -407,6 +414,22 @@ export default function ConsolePage() {
             setWsLatencyMs(Math.max(1, Date.now() - msg.ts));
           } else if (msg.type === "data_sync") {
             setSyncVersion((v) => v + 1);
+          } else if (msg.type === "table_event" && msg.alert) {
+            const tblEv = msg.alert as TableAlertEvent;
+            setLatestTableEvent(tblEv);
+            setSyncVersion((v) => v + 1);
+            const evText =
+              tblEv.kind === "booked"
+                ? `จองโต๊ะใหม่ ${tblEv.tableId} (${tblEv.startTime} น.)`
+                : tblEv.kind === "cancelled"
+                  ? `ยกเลิกจองโต๊ะ ${tblEv.tableId} — โต๊ะว่างแล้ว`
+                  : tblEv.kind === "seated"
+                    ? `โต๊ะ ${tblEv.tableId} เช็กอินกำลังทาน`
+                    : `อัปเดตโต๊ะ ${tblEv.tableId} (${tblEv.kind})`;
+            setToast(evText);
+            if (voiceAlertEnabledRef.current) {
+              speakTableAlert(tblEv, isReadOnlyRef.current, () => setAudioBlocked(true));
+            }
           } else if (msg.type === "admin_action" && msg.message) {
             setToast(String(msg.message));
           } else if (msg.type === "callback_ticket" && msg.ticket) {
@@ -1030,6 +1053,9 @@ export default function ConsolePage() {
             theme={theme}
             readOnly={isReadOnly}
             syncVersion={syncVersion}
+            latestEvent={latestTableEvent}
+            voiceAlertEnabled={voiceAlertEnabled}
+            onToggleVoiceAlert={toggleVoiceAlert}
             onNotify={(m) => setToast(m)}
             onCountChange={setActiveTableBookings}
           />

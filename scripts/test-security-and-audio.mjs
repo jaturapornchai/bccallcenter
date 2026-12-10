@@ -251,6 +251,8 @@ try {
     const idx = serverSrc.indexOf(tblEp);
     assert.ok(idx !== -1 && serverSrc.slice(idx, idx + 250).includes("isDirectLoopback"), `server.mjs must restrict ${tblEp} to loopback`);
   }
+  const ackIdx = serverSrc.indexOf("/api/tables/alerts/ack");
+  assert.ok(ackIdx !== -1 && serverSrc.slice(ackIdx, ackIdx + 250).includes("!session?.isAdmin"), "server.mjs must require admin session for /api/tables/alerts/ack");
   assert.ok(serverSrc.includes("sanitizeStateForViewer"), "server.mjs must sanitize state for viewer mode");
   assert.ok(serverSrc.includes("if (!line || line.aiActive || sip.activeAudioLine !== lineId) return;"), "server.mjs must mute live RTP on AI calls");
   assert.ok(

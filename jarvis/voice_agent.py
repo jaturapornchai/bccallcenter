@@ -3608,8 +3608,12 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         )
 
     _recent_bot_tbl = any(
-        re.search(r"จองโต๊ะ|โต๊ะว่าง|โต๊ะ\s*[TV]\d{1,2}|ติดหน้าต่าง|โซฟา|วิวสวน|BK-|\btable\b|\bbooking\b", m.get("content", ""), re.I)
-        for m in history[-2:] if m.get("role") == "assistant"
+        re.search(
+            r"จองโต๊ะ|ออกโต๊ะ|โต๊ะว่าง|โต๊ะ\s*[TV]\d{1,2}|ห้อง\s*วี|วีไอพี|ที่นั่ง|ติดหน้าต่าง|โซฟา|วิวสวน|ล็อกให้|ล็อกโต๊ะ|ยกเลิก(?:การจอง|โต๊ะ|ห้อง|คิว)|BK-|\btable\b|\bbooking\b",
+            m.get("content", ""),
+            re.I,
+        )
+        for m in history[-4:]
     )
     is_table_turn = bool(heard and not hello and (table_tools.TABLE_BOOKING_ASK.search(heard) or _recent_bot_tbl))
     if is_table_turn:
@@ -3617,11 +3621,14 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         now += (
             f"\n(เวลาร้านอาหารปัจจุบัน: วันนี้ {_bkk_now.strftime('%Y-%m-%d')} เวลา {_bkk_now.strftime('%H:%M')} น. "
             "— คุณกำลังทำหน้าที่พนักงานต้อนรับและนักขายมืออาชีพของร้านอาหาร: "
-            "ใช้เครื่องมือ check_table_availability / book_table / list_table_bookings / cancel_table_booking ตรวจสอบและจองจริงเท่านั้น "
+            "ใช้เครื่องมือ check_table_availability / book_table / list_table_bookings / cancel_table_booking ตรวจสอบและจอง/ยกเลิกจริงเท่านั้น "
+            "ห้ามพูดว่าจองแล้วหรือยกเลิกแล้วเด็ดขาดจนกว่าจะได้เรียกเครื่องมือ book_table หรือ cancel_table_booking จริงและได้รับคำยืนยันสำเร็จจากระบบในรอบนี้เท่านั้น "
+            "เมื่อลูกค้าสั่งยกเลิกการจอง (เช่น 'ยกเลิกเลย', 'ขอยกเลิกโต๊ะที่จองไว้') ให้เรียก cancel_table_booking ทันทีโดยไม่ต้องถามย้ำหลายรอบ "
             "ห้ามเดาความว่างหรือแต่งจุดเด่นโต๊ะเอง ให้ใช้ข้อมูลจุดเด่นและจำนวนที่นั่งจริงจากผลเครื่องมือมาช่วยขายและแนะนำลูกค้าอย่างอบอุ่นน่าสนใจ "
             "เช่น แนะนำโต๊ะติดหน้าต่างกระจกใส, มุมโซฟานุ่ม, ระเบียงวิวสวน, หรือห้อง VIP ส่วนตัว/คาราโอเกะ พร้อมระบุว่ารองรับกี่ท่าน และชวนลูกค้าจองล็อกโต๊ะไว้ให้เลย; "
             "ถ้ายังไม่ทราบชื่อจริงของผู้จอง ห้ามจองโต๊ะเด็ดขาด ให้ถามชื่อผู้จองจากลูกค้าก่อนเสมอ; "
             "ห้ามบอกหรือพูดรหัสจองโต๊ะ (BK-...) ให้ลูกค้าฟังเพราะยาวและจำยาก ให้แจ้งยืนยันเฉพาะชื่อผู้จอง โต๊ะที่จอง โซน/จุดเด่น วันเวลา และจำนวนท่านแทน; "
+            "อ่านเวลาตามคำอ่านไทยที่ระบบระบุให้ตรงเป๊ะ (เช่น 19:00 = หนึ่งทุ่ม) และเรียกชื่อโต๊ะเป็นภาษาไทย เช่น V02 = ห้องวีไอพี สอง ห้ามปนคำอังกฤษ zero; "
             "ถ้าระบบแจ้งว่าโต๊ะที่ถามไม่ว่างต้องบอกชัดเจนว่าไม่ว่าง แล้วเสนอโต๊ะว่างจุดเด่นใกล้เคียงพร้อมจำนวนที่นั่งและชวนจองแทนทันที)"
         )
 
@@ -3683,6 +3690,14 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         elif is_table_turn:
             if on_phone() and (wait := _pick_wait_filler(active_lang)):
                 yield bot_out(wait[0], wait[1], lead=0.05, filler=True)
+            if c_phone and "list_table_bookings" in tools and (
+                table_tools.TABLE_CANCEL_ASK.search(heard)
+                or "ที่จองไว้" in heard
+                or "คิว" in heard
+            ):
+                _pref_list = (yield from dispatch([("list_table_bookings", {"phone": c_phone})], said, turn, tools))[0]
+                if _pref_list:
+                    now += f"\n(คิวจองโต๊ะปัจจุบันของเบอร์นี้ในระบบ: {_pref_list})"
         elif heard and on_phone() and _is_non_search_phone_turn(heard, detected_name, history, name_corrected=name_corrected, current_name=c_name):
             pass  # name intro/repeat, bare ack, caller-meta question, closing, or pure callback confirm/request: 0ms wait filler / 0 MCP call
         elif heard and not on_phone() and not stay_topic and (wording := search_words(history, heard))[1] and not was:  # off the topic, maybe misheard: ask, search nothing

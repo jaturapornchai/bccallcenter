@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  BellRing,
   Bot,
   Box,
   Calendar,
@@ -19,9 +20,19 @@ import {
   UserX,
   Users,
   UtensilsCrossed,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
-import { Restaurant3DScene } from "@/components/Restaurant3DScene";
+import { LIVE_STATE_META, Restaurant3DScene, resolveLiveState } from "@/components/Restaurant3DScene";
+import type { TableLiveState } from "@/components/Restaurant3DScene";
+import {
+  hasTableAlertBeenAnnounced,
+  markTableAlertAnnounced,
+  speakTableAlert,
+  stopTableSpeech,
+} from "@/lib/voice-alert";
+import type { TableAlertEvent } from "@/lib/voice-alert";
 
 interface TableBooking {
   id: string;
@@ -52,6 +63,9 @@ interface TableInfo {
   highlight?: string;
   features?: string[];
   status: "available" | "booked" | "seated";
+  liveState?: TableLiveState;
+  minutesUntil?: number | null;
+  arrivalHint?: string;
   activeBooking: TableBooking | null;
   dayBookings: TableBooking[];
 }
@@ -65,9 +79,12 @@ interface OverviewStats {
   totalTables: number;
   availableCount: number;
   bookedCount: number;
+  arrivingSoonCount?: number;
+  overdueCount?: number;
   seatedCount: number;
   todayBookings: number;
   totalGuests: number;
+  unacknowledgedAlerts?: number;
 }
 
 interface OverviewResponse {
@@ -78,6 +95,7 @@ interface OverviewResponse {
   zones: ZoneInfo[];
   tables: TableInfo[];
   bookings: TableBooking[];
+  alerts?: TableAlertEvent[];
   stats: OverviewStats;
 }
 
@@ -85,6 +103,9 @@ export interface TableBookingWorkspaceProps {
   theme?: "light" | "dark";
   readOnly?: boolean;
   syncVersion?: number;
+  latestEvent?: TableAlertEvent | null;
+  voiceAlertEnabled?: boolean;
+  onToggleVoiceAlert?: () => void;
   onNotify?: (msg: string) => void;
   onCountChange?: (activeCount: number) => void;
 }
@@ -104,12 +125,6 @@ const TIME_PRESETS: Array<{ value: string; label: string }> = [
 ];
 
 const DURATION_OPTIONS = [60, 90, 120, 150, 180];
-
-const TABLE_STATUS_META: Record<TableInfo["status"], { label: string; tone: string }> = {
-  available: { label: "ว่าง", tone: "tone-in" },
-  booked: { label: "จองแล้ว", tone: "tone-held" },
-  seated: { label: "กำลังนั่งทาน", tone: "tone-ai" },
-};
 
 const BOOKING_STATUS_META: Record<TableBooking["status"], { label: string; tone: string }> = {
   confirmed: { label: "ยืนยันแล้ว", tone: "tone-held" },
@@ -131,10 +146,15 @@ export function TableBookingWorkspace({
   theme = "light",
   readOnly = false,
   syncVersion = 0,
+  latestEvent = null,
+  voiceAlertEnabled = true,
+  onToggleVoiceAlert,
   onNotify,
   onCountChange,
 }: TableBookingWorkspaceProps) {
   const sceneAnchorRef = useRef<HTMLDivElement | null>(null);
+  const initialMountAlertsHandledRef = useRef<boolean>(false);
+  const repeatReminderRef = useRef<Map<string, number>>(new Map());
   const [date, setDate] = useState<string>(() => getBangkokDateStr(0));
   const [time, setTime] = useState<string>("");
   const [zone, setZone] = useState<string>("all");
@@ -145,6 +165,9 @@ export function TableBookingWorkspace({
   const [statusFilter, setStatusFilter] = useState<"all" | TableBooking["status"]>("all");
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
   const [show3D, setShow3D] = useState<boolean>(true);
+  const [lastUpdated, setLastUpdated] = useState<string>("");
+  const [speechBlocked, setSpeechBlocked] = useState<boolean>(false);
+  const [localEvent, setLocalEvent] = useState<TableAlertEvent | null>(null);
 
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -167,11 +190,19 @@ export function TableBookingWorkspace({
       if (date) qs.set("date", date);
       if (time) qs.set("time", time);
       if (zone && zone !== "all") qs.set("zone", zone);
+      qs.set("_t", String(Date.now()));
       const res = await fetch(`/api/tables/overview?${qs.toString()}`, { cache: "no-store" });
       if (!res.ok) return;
       const data = (await res.json()) as OverviewResponse;
       if (data?.ok) {
         setOverview(data);
+        setLastUpdated(
+          new Date().toLocaleTimeString("th-TH", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          })
+        );
         onCountChange?.(data.stats?.todayBookings ?? 0);
       }
     } catch {
@@ -187,13 +218,120 @@ export function TableBookingWorkspace({
 
   useEffect(() => {
     const timer = setInterval(() => {
-      void fetchOverview();
-    }, 15_000);
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void fetchOverview();
+      }
+    }, 3_000);
     return () => clearInterval(timer);
   }, [fetchOverview]);
 
   const tables = overview?.tables ?? [];
   const bookings = overview?.bookings ?? [];
+  const alerts = overview?.alerts ?? [];
+  const pendingAlerts = useMemo(() => alerts.filter((a) => !a.acknowledgedAt), [alerts]);
+  const activeLatestEvent = useMemo(() => {
+    if (latestEvent && localEvent) {
+      return (latestEvent.createdAt || "") >= (localEvent.createdAt || "") ? latestEvent : localEvent;
+    }
+    return latestEvent || localEvent;
+  }, [latestEvent, localEvent]);
+
+  // Announce newly detected pending alerts (fallback when WebSocket event arrived before tab opened or missed)
+  useEffect(() => {
+    if (!overview?.alerts) return;
+    if (!initialMountAlertsHandledRef.current) {
+      initialMountAlertsHandledRef.current = true;
+      for (const a of overview.alerts) {
+        markTableAlertAnnounced(a.id);
+      }
+      return;
+    }
+    const freshUnack = overview.alerts.find((a) => !a.acknowledgedAt && !hasTableAlertBeenAnnounced(a.id));
+    if (freshUnack) {
+      setLocalEvent(freshUnack);
+      markTableAlertAnnounced(freshUnack.id);
+      if (voiceAlertEnabled) {
+        const spoke = speakTableAlert(freshUnack, readOnly, () => setSpeechBlocked(true));
+        if (!spoke) setSpeechBlocked(true);
+      }
+    }
+  }, [overview?.alerts, voiceAlertEnabled, readOnly]);
+
+  // Gentle 45s repeat voice reminder (up to 3x) while unacknowledged booked/cancelled alert remains
+  useEffect(() => {
+    if (!voiceAlertEnabled || pendingAlerts.length === 0) return;
+    const important = pendingAlerts.find((a) => a.kind === "booked" || a.kind === "cancelled");
+    if (!important) return;
+    const timer = setInterval(() => {
+      const count = repeatReminderRef.current.get(important.id) || 0;
+      if (count >= 3) return;
+      repeatReminderRef.current.set(important.id, count + 1);
+      speakTableAlert(important, readOnly, () => setSpeechBlocked(true));
+    }, 45_000);
+    return () => clearInterval(timer);
+  }, [pendingAlerts, voiceAlertEnabled, readOnly]);
+
+  const acknowledgeAlert = useCallback(
+    async (alertId: string) => {
+      if (readOnly) return;
+      stopTableSpeech();
+      setBusy(`ack-${alertId}`);
+      try {
+        const res = await fetch("/api/tables/alerts/ack", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: alertId }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) {
+          onNotify?.(data?.error || "กดรับทราบไม่สำเร็จ");
+          return;
+        }
+        repeatReminderRef.current.delete(alertId);
+        onNotify?.("บันทึกพนักงานรับทราบเรียบร้อย");
+        await fetchOverview();
+      } catch {
+        onNotify?.("เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์");
+      } finally {
+        setBusy(null);
+      }
+    },
+    [readOnly, onNotify, fetchOverview]
+  );
+
+  const acknowledgeAllAlerts = useCallback(async () => {
+    if (readOnly) return;
+    stopTableSpeech();
+    setBusy("ack-all");
+    try {
+      const res = await fetch("/api/tables/alerts/ack", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ all: true }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.ok) {
+        onNotify?.(data?.error || "กดรับทราบทั้งหมดไม่สำเร็จ");
+        return;
+      }
+      repeatReminderRef.current.clear();
+      onNotify?.("กดรับทราบแจ้งเตือนโต๊ะทั้งหมดแล้ว");
+      await fetchOverview();
+    } catch {
+      onNotify?.("เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์");
+    } finally {
+      setBusy(null);
+    }
+  }, [readOnly, onNotify, fetchOverview]);
+
+  const replayAlertVoice = useCallback(
+    (alert: TableAlertEvent) => {
+      setSpeechBlocked(false);
+      speakTableAlert(alert, readOnly, () => setSpeechBlocked(true));
+    },
+    [readOnly]
+  );
+
   const zones = overview?.zones ?? [
     { id: "indoor", label: "ในร้าน (แอร์)" },
     { id: "outdoor", label: "ระเบียงวิวสวน" },
@@ -268,6 +406,7 @@ export function TableBookingWorkspace({
           return;
         }
         onNotify?.(`${actionLabel}โต๊ะ ${data.booking?.tableId || ""} เรียบร้อย`);
+        if (data.alert) setLocalEvent(data.alert as TableAlertEvent);
         await fetchOverview();
       } catch {
         onNotify?.("เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์");
@@ -336,6 +475,7 @@ export function TableBookingWorkspace({
       }
       setModalOpen(false);
       onNotify?.(`จองโต๊ะ ${data.booking?.tableId || ""} เวลา ${data.booking?.startTime || ""} น. สำเร็จ`);
+      if (data.alert) setLocalEvent(data.alert as TableAlertEvent);
       await fetchOverview();
     } catch {
       setFormError("ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้");
@@ -365,6 +505,11 @@ export function TableBookingWorkspace({
                   <span className="cc-led cc-led--blink" />
                   <span>LIVE</span>
                 </span>
+                {lastUpdated && (
+                  <span className="cc-chip tone-idle font-mono text-[11px] tabular-nums">
+                    อัปเดตล่าสุด {lastUpdated}
+                  </span>
+                )}
                 <span className="cc-chip tone-ai">
                   <Bot className="h-3 w-3" aria-hidden="true" />
                   <span>J.A.R.V.I.S รับจองอัตโนมัติ</span>
@@ -421,6 +566,21 @@ export function TableBookingWorkspace({
               <Box className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{show3D ? "ซ่อน 3D" : "แสดง 3D"}</span>
             </button>
+            {onToggleVoiceAlert && (
+              <button
+                type="button"
+                onClick={onToggleVoiceAlert}
+                className={`cc-btn h-8 px-3 text-xs ${voiceAlertEnabled ? "cc-btn--tone tone-held" : ""}`}
+                title="เปิด/ปิด เสียงพูดแจ้งเตือนจอง/ยกเลิกโต๊ะ"
+              >
+                {voiceAlertEnabled ? (
+                  <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{voiceAlertEnabled ? "เสียงเตือนโต๊ะ: เปิด" : "เสียงเตือนโต๊ะ: ปิด"}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void fetchOverview()}
@@ -514,6 +674,131 @@ export function TableBookingWorkspace({
         </div>
       </section>
 
+      {/* Staff Acknowledge Alert Bar (Booked / Cancelled / Seated / Completed) */}
+      {pendingAlerts.length > 0 && (
+        <section
+          aria-live="assertive"
+          className="cc-panel cc-callback-alert tone-held p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="cc-icon-tile tone-held">
+                <BellRing className="h-4 w-4 animate-bounce" aria-hidden="true" />
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold leading-none cc-text">
+                  แจ้งเตือนโต๊ะอาหารรอพนักงานรับทราบ ({pendingAlerts.length} รายการ)
+                </h3>
+                {speechBlocked && (
+                  <button
+                    type="button"
+                    onClick={() => replayAlertVoice(pendingAlerts[0])}
+                    className="cc-btn cc-btn--tone tone-danger h-7 px-2.5 text-xs"
+                  >
+                    <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>แตะเพื่อเปิดเสียงเตือน</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {!readOnly && pendingAlerts.length > 1 && (
+              <button
+                type="button"
+                disabled={busy === "ack-all"}
+                onClick={() => void acknowledgeAllAlerts()}
+                className="cc-btn cc-btn--solid tone-in h-8 px-3 text-xs"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>รับทราบทั้งหมด</span>
+              </button>
+            )}
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
+            {pendingAlerts.slice(0, 4).map((al) => {
+              const kindLabel =
+                al.kind === "booked"
+                  ? "จองโต๊ะใหม่"
+                  : al.kind === "cancelled"
+                    ? "ยกเลิกจอง (ว่างแล้ว)"
+                    : al.kind === "seated"
+                      ? "เช็กอินกำลังทาน"
+                      : al.kind === "completed"
+                        ? "เช็กบิล (ว่างแล้ว)"
+                        : "ไม่มาตามนัด";
+              const kindTone =
+                al.kind === "cancelled" || al.kind === "completed"
+                  ? "tone-in"
+                  : al.kind === "booked"
+                    ? "tone-held"
+                    : "tone-danger";
+              return (
+                <div
+                  key={al.id}
+                  className="cc-inset flex flex-wrap items-center justify-between gap-2 p-2.5"
+                  style={{ border: "1px solid var(--cc-border)" }}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`cc-chip ${kindTone}`}>{kindLabel}</span>
+                      <span className="text-xs font-bold tabular-nums cc-text">โต๊ะ {al.tableId}</span>
+                      <span className="text-xs cc-muted">({al.zoneLabel})</span>
+                      {al.source === "ai_phone" && (
+                        <span className="cc-chip tone-ai text-[10px]">
+                          <Bot className="h-3 w-3" aria-hidden="true" />
+                          <span>AI รับสาย</span>
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs tabular-nums cc-muted">
+                      {al.customerName ? `${al.customerName} • ` : ""}
+                      {al.partySize} ท่าน • {al.startTime}–{al.endTime} น.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => replayAlertVoice(al)}
+                      className="cc-btn cc-btn--tone tone-held h-8 px-2.5 text-xs"
+                      title="ฟังเสียงพูดแจ้งเตือนซ้ำ"
+                    >
+                      <Volume2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>ฟังเสียง</span>
+                    </button>
+                    {show3D && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedTableId(al.tableId);
+                          sceneAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                        }}
+                        className="cc-btn h-8 px-2.5 text-xs"
+                      >
+                        <Box className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>ดูใน 3D</span>
+                      </button>
+                    )}
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        disabled={busy === `ack-${al.id}`}
+                        onClick={() => void acknowledgeAlert(al.id)}
+                        className="cc-btn cc-btn--solid tone-in h-8 px-3 text-xs"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>รับทราบแล้ว</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {/* 5 KPI Cards */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <div className="cc-panel tone-live p-3.5">
@@ -558,6 +843,15 @@ export function TableBookingWorkspace({
         <div ref={sceneAnchorRef}>
           <Restaurant3DScene
             tables={tables}
+            stats={stats}
+            lastUpdated={lastUpdated}
+            latestEvent={activeLatestEvent}
+            pendingAlerts={pendingAlerts}
+            onAcknowledgeAlert={acknowledgeAlert}
+            onAcknowledgeAllAlerts={acknowledgeAllAlerts}
+            onReplayAlertVoice={replayAlertVoice}
+            voiceAlertEnabled={voiceAlertEnabled}
+            onToggleVoiceAlert={onToggleVoiceAlert}
             theme={theme}
             readOnly={readOnly}
             selectedTableId={selectedTableId}
@@ -581,9 +875,19 @@ export function TableBookingWorkspace({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="cc-chip tone-in">ว่าง</span>
-              <span className="cc-chip tone-held">จองแล้ว</span>
-              <span className="cc-chip tone-ai">กำลังนั่งทาน</span>
+              {(["available", "booked", "arriving_soon", "overdue", "seated"] as TableLiveState[]).map((st) => {
+                const sm = LIVE_STATE_META[st];
+                return (
+                  <span
+                    key={st}
+                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                    style={{ border: `1.5px solid ${sm.css}` }}
+                  >
+                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: sm.css }} />
+                    <span>{sm.label}</span>
+                  </span>
+                );
+              })}
             </div>
           </div>
 
@@ -601,13 +905,14 @@ export function TableBookingWorkspace({
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {grp.items.map((t) => {
-                      const meta = TABLE_STATUS_META[t.status] || TABLE_STATUS_META.available;
+                      const liveSt = resolveLiveState(t);
+                      const lmeta = LIVE_STATE_META[liveSt] ?? LIVE_STATE_META.available;
                       const bk = t.activeBooking;
                       return (
                         <article
                           key={t.id}
-                          className={`cc-inset flex flex-col justify-between gap-2.5 p-3 ${meta.tone}`}
-                          style={{ border: "1px solid var(--tone-line, var(--cc-border))" }}
+                          className={`cc-inset flex flex-col justify-between gap-2.5 p-3 ${lmeta.tone}`}
+                          style={{ border: `1.5px solid ${lmeta.css}` }}
                         >
                           <div className="space-y-2">
                             {/* Top Row: ID + Capacity + Status */}
@@ -619,11 +924,23 @@ export function TableBookingWorkspace({
                                   <span>{t.capacity} ที่นั่ง</span>
                                 </span>
                               </div>
-                              <span className={`cc-chip ${meta.tone}`}>
-                                <span className="cc-led" />
-                                <span>{meta.label}</span>
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold"
+                                style={{
+                                  backgroundColor: lmeta.css,
+                                  color: liveSt === "booked" ? "#0f172a" : "#ffffff",
+                                }}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full bg-current ${lmeta.pulse ? "animate-ping" : ""}`}
+                                />
+                                <span>{lmeta.label}</span>
                               </span>
                             </div>
+
+                            {t.arrivalHint && (
+                              <p className="text-[11px] font-semibold cc-text">{t.arrivalHint}</p>
+                            )}
 
                             {/* Selling Highlight & Feature Chips */}
                             {(t.highlight || (t.features && t.features.length > 0)) && (

@@ -5,21 +5,29 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import {
+  BellRing,
   Bot,
   Camera,
   CheckCircle2,
   Compass,
+  Expand,
   Maximize2,
   Minimize2,
   Pause,
   Play,
   Plus,
   RotateCw,
+  Shrink,
   Sparkles,
   UserCheck,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
+import type { TableAlertEvent } from "@/lib/voice-alert";
+
+export type TableLiveState = "available" | "booked" | "arriving_soon" | "overdue" | "seated";
 
 export interface Restaurant3DTable {
   id: string;
@@ -30,6 +38,9 @@ export interface Restaurant3DTable {
   highlight?: string;
   features?: string[];
   status: "available" | "booked" | "seated";
+  liveState?: TableLiveState;
+  minutesUntil?: number | null;
+  arrivalHint?: string;
   activeBooking: {
     id: string;
     customerName: string;
@@ -43,8 +54,28 @@ export interface Restaurant3DTable {
   } | null;
 }
 
+export interface Restaurant3DStats {
+  totalTables: number;
+  availableCount: number;
+  bookedCount: number;
+  arrivingSoonCount?: number;
+  overdueCount?: number;
+  seatedCount: number;
+  todayBookings: number;
+  totalGuests: number;
+}
+
 export interface Restaurant3DSceneProps {
   tables: Restaurant3DTable[];
+  stats?: Restaurant3DStats;
+  lastUpdated?: string;
+  latestEvent?: TableAlertEvent | null;
+  pendingAlerts?: TableAlertEvent[];
+  onAcknowledgeAlert?: (id: string) => void;
+  onAcknowledgeAllAlerts?: () => void;
+  onReplayAlertVoice?: (alert: TableAlertEvent) => void;
+  voiceAlertEnabled?: boolean;
+  onToggleVoiceAlert?: () => void;
   theme: "light" | "dark";
   readOnly?: boolean;
   selectedTableId?: string | null;
@@ -53,6 +84,34 @@ export interface Restaurant3DSceneProps {
   onPatchStatus?: (bookingId: string, nextStatus: "seated" | "completed" | "cancelled", label: string) => void;
   busyId?: string | null;
 }
+
+interface BurstParticle {
+  mesh: THREE.Mesh;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+interface TransientEffect {
+  group: THREE.Group;
+  ring1: THREE.Mesh;
+  ring1Mat: THREE.MeshBasicMaterial;
+  ring2: THREE.Mesh;
+  ring2Mat: THREE.MeshBasicMaterial;
+  particles: BurstParticle[];
+  particleMat: THREE.MeshBasicMaterial;
+  tableId: string;
+  elapsed: number;
+  duration: number;
+}
+
+const EVENT_COLORS: Record<string, { hex: number; css: string; label: string }> = {
+  booked: { hex: 0xf59e0b, css: "#f59e0b", label: "จองโต๊ะใหม่" },
+  cancelled: { hex: 0x10b981, css: "#10b981", label: "ยกเลิกจอง (ว่างแล้ว)" },
+  seated: { hex: 0xef4444, css: "#ef4444", label: "เช็กอินกำลังทาน" },
+  completed: { hex: 0x10b981, css: "#10b981", label: "เช็กบิล (ว่างแล้ว)" },
+  no_show: { hex: 0xec4899, css: "#ec4899", label: "ไม่มาตามนัด" },
+};
 
 type CameraPresetId = "overview" | "indoor" | "outdoor" | "vip" | "top";
 
@@ -95,22 +154,38 @@ const TABLE_PLACEMENTS: Record<string, TablePlacement> = {
   V02: { x: -1.4, z: -4.4, w: 4.2, d: 1.85 },
 };
 
-const STATUS_COLORS: Record<Restaurant3DTable["status"], { hex: number; css: string; label: string; tone: string }> = {
-  available: { hex: 0x10b981, css: "#10b981", label: "ว่าง", tone: "tone-in" },
-  booked: { hex: 0xf59e0b, css: "#f59e0b", label: "จองแล้ว", tone: "tone-held" },
-  seated: { hex: 0x8b5cf6, css: "#8b5cf6", label: "กำลังนั่งทาน", tone: "tone-ai" },
+export const LIVE_STATE_META: Record<
+  TableLiveState,
+  { hex: number; css: string; label: string; tone: string; pulse: boolean }
+> = {
+  available: { hex: 0x10b981, css: "#10b981", label: "ว่าง", tone: "tone-in", pulse: false },
+  booked: { hex: 0xeab308, css: "#eab308", label: "จองแล้ว", tone: "tone-held", pulse: false },
+  arriving_soon: { hex: 0xf97316, css: "#f97316", label: "ใกล้ถึงเวลา", tone: "tone-held", pulse: true },
+  overdue: { hex: 0xec4899, css: "#ec4899", label: "เลยเวลานัด", tone: "tone-danger", pulse: true },
+  seated: { hex: 0xef4444, css: "#ef4444", label: "ไม่ว่าง • กำลังทาน", tone: "tone-danger", pulse: false },
 };
+
+export function resolveLiveState(t: Pick<Restaurant3DTable, "status" | "liveState">): TableLiveState {
+  if (t.liveState && t.liveState in LIVE_STATE_META) return t.liveState;
+  if (t.status === "seated") return "seated";
+  if (t.status === "booked") return "booked";
+  return "available";
+}
 
 interface TableRig {
   id: string;
   group: THREE.Group;
   ringMat: THREE.MeshStandardMaterial;
+  padMat: THREE.MeshBasicMaterial;
+  coverMat: THREE.MeshStandardMaterial;
   beaconMesh: THREE.Mesh;
   beaconMat: THREE.MeshStandardMaterial;
   reservedCard: THREE.Mesh;
   guestGroup: THREE.Group;
   labelSprite: THREE.Sprite;
   labelTex: THREE.CanvasTexture | null;
+  liveState: TableLiveState;
+  isSelected: boolean;
   lastKey: string;
 }
 
@@ -127,52 +202,70 @@ interface FlyState {
 function drawBadgeTexture(
   id: string,
   capacity: number,
-  status: Restaurant3DTable["status"],
+  liveState: TableLiveState,
+  arrivalHint: string,
   isAiBooked: boolean,
   isSelected: boolean
 ): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
-  canvas.width = 320;
-  canvas.height = 112;
+  canvas.width = 400;
+  canvas.height = 136;
   const ctx = canvas.getContext("2d");
   if (ctx) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    const meta = STATUS_COLORS[status];
+    const meta = LIVE_STATE_META[liveState];
 
-    // Card pill
-    ctx.fillStyle = "rgba(15, 23, 42, 0.90)";
+    // Background pill
+    ctx.fillStyle = "rgba(15, 23, 42, 0.93)";
     ctx.strokeStyle = isSelected ? "#38bdf8" : meta.css;
     ctx.lineWidth = isSelected ? 7 : 5;
-    roundRect(ctx, 10, 12, 300, 86, 22);
+    roundRect(ctx, 8, 10, 384, 114, 22);
     ctx.fill();
     ctx.stroke();
 
-    // Status LED dot
-    ctx.beginPath();
-    ctx.arc(40, 44, 11, 0, Math.PI * 2);
+    // Bold left color bar strip for instant glance recognition
     ctx.fillStyle = meta.css;
+    roundRect(ctx, 16, 20, 14, 94, 7);
     ctx.fill();
 
-    // Table ID
+    // Table ID + seat count (Row 1)
     ctx.fillStyle = "#f8fafc";
-    ctx.font = "700 32px system-ui, -apple-system, 'Segoe UI', sans-serif";
+    ctx.font = "700 30px system-ui, -apple-system, 'Segoe UI', sans-serif";
     ctx.textBaseline = "middle";
-    ctx.fillText(id, 62, 44);
+    ctx.fillText(`${id}`, 42, 42);
 
-    // Capacity & Status
     ctx.fillStyle = "#cbd5e1";
     ctx.font = "600 22px system-ui, -apple-system, 'Segoe UI', sans-serif";
-    ctx.fillText(`${capacity} ที่นั่ง • ${meta.label}`, 62, 76);
+    ctx.fillText(`${capacity} ที่นั่ง`, 112, 42);
 
-    // AI Pill on top-right
+    // Status pill top-right
+    const statusLabel = liveState === "seated" ? "ไม่ว่าง" : meta.label;
+    ctx.font = "700 20px system-ui, -apple-system, 'Segoe UI', sans-serif";
+    const statusW = Math.min(138, Math.max(76, ctx.measureText(statusLabel).width + 22));
+    const statusX = isAiBooked ? 384 - statusW - 86 : 384 - statusW;
+    ctx.fillStyle = meta.css;
+    roundRect(ctx, statusX, 22, statusW, 34, 12);
+    ctx.fill();
+    ctx.fillStyle = liveState === "booked" ? "#0f172a" : "#ffffff";
+    ctx.textAlign = "center";
+    ctx.fillText(statusLabel, statusX + statusW / 2, 40);
+    ctx.textAlign = "left";
+
     if (isAiBooked) {
       ctx.fillStyle = "#7c3aed";
-      roundRect(ctx, 214, 22, 82, 32, 12);
+      roundRect(ctx, 304, 22, 78, 34, 12);
       ctx.fill();
       ctx.fillStyle = "#ffffff";
-      ctx.font = "700 20px system-ui, -apple-system, 'Segoe UI', sans-serif";
-      ctx.fillText("AI จอง", 224, 39);
+      ctx.textAlign = "center";
+      ctx.fillText("AI จอง", 343, 40);
+      ctx.textAlign = "left";
     }
+
+    // Arrival hint / subline (Row 2)
+    ctx.fillStyle = liveState === "available" ? "#a7f3d0" : "#fde68a";
+    ctx.font = "600 21px system-ui, -apple-system, 'Segoe UI', sans-serif";
+    const subText = (arrivalHint || meta.label).slice(0, 30);
+    ctx.fillText(subText, 42, 92);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -265,6 +358,15 @@ function buildGuestSilhouette(shirtColor: number, skinColor = 0xf2c9a0): THREE.G
 
 export function Restaurant3DScene({
   tables,
+  stats,
+  lastUpdated,
+  latestEvent = null,
+  pendingAlerts = [],
+  onAcknowledgeAlert,
+  onAcknowledgeAllAlerts,
+  onReplayAlertVoice,
+  voiceAlertEnabled = true,
+  onToggleVoiceAlert,
   theme,
   readOnly = false,
   selectedTableId = null,
@@ -273,12 +375,19 @@ export function Restaurant3DScene({
   onPatchStatus,
   busyId = null,
 }: Restaurant3DSceneProps) {
+  const sectionRef = useRef<HTMLElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
+  const lastPlayedEventIdRef = useRef<string>("");
+  const effectsRef = useRef<TransientEffect[]>([]);
   const [activePreset, setActivePreset] = useState<CameraPresetId>("overview");
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
   const [autoTour, setAutoTour] = useState<boolean>(false);
   const [expanded, setExpanded] = useState<boolean>(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [pseudoFullscreen, setPseudoFullscreen] = useState<boolean>(false);
   const [webglError, setWebglError] = useState<string | null>(null);
+
+  const inFullscreen = isFullscreen || pseudoFullscreen;
 
   const tablesRef = useRef<Restaurant3DTable[]>(tables);
   tablesRef.current = tables;
@@ -324,7 +433,62 @@ export function Restaurant3DScene({
     [triggerFly]
   );
 
-  // Focus camera when selectedTableId changes externally (e.g. clicking "ดูใน 3D" or clicking a table)
+  // Native Fullscreen + CSS fixed fallback + Escape key handling
+  useEffect(() => {
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement && document.fullscreenElement === sectionRef.current);
+      setIsFullscreen(active);
+      if (!active) {
+        setPseudoFullscreen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPseudoFullscreen(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFsChange);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
+  // Lock body scroll in viewport fullscreen fallback
+  useEffect(() => {
+    if (!inFullscreen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [inFullscreen]);
+
+  const toggleFullscreen = useCallback(() => {
+    if (inFullscreen) {
+      setPseudoFullscreen(false);
+      setIsFullscreen(false);
+      if (document.fullscreenElement && typeof document.exitFullscreen === "function") {
+        void document.exitFullscreen().catch(() => {});
+      }
+      return;
+    }
+    setPseudoFullscreen(true);
+    const el = sectionRef.current;
+    if (el && typeof el.requestFullscreen === "function") {
+      try {
+        const p = el.requestFullscreen();
+        if (p && typeof p.catch === "function") {
+          p.catch(() => {});
+        }
+      } catch {
+        // viewport fullscreen is already active
+      }
+    }
+  }, [inFullscreen]);
+
+  // Focus camera when selectedTableId changes externally
   useEffect(() => {
     if (!selectedTableId) return;
     const place = TABLE_PLACEMENTS[selectedTableId];
@@ -341,7 +505,7 @@ export function Restaurant3DScene({
     }
   }, [autoRotate]);
 
-  // Auto Camera Tour timer (cycles CAMERA_PRESETS smoothly every 6.5s)
+  // Auto Camera Tour timer
   useEffect(() => {
     if (!autoTour) return;
     const timer = setInterval(() => {
@@ -380,23 +544,35 @@ export function Restaurant3DScene({
     for (const tbl of tables) {
       const rig = sr.rigs.get(tbl.id);
       if (!rig) continue;
-      const meta = STATUS_COLORS[tbl.status] || STATUS_COLORS.available;
+      const liveState = resolveLiveState(tbl);
+      const meta = LIVE_STATE_META[liveState];
       const isSelected = selectedTableId === tbl.id;
       const isAiBooked = Boolean(tbl.activeBooking && tbl.activeBooking.source === "ai_phone");
+      const hintText = tbl.arrivalHint || meta.label;
+
+      rig.liveState = liveState;
+      rig.isSelected = isSelected;
 
       rig.ringMat.color.setHex(isSelected ? 0x38bdf8 : meta.hex);
       rig.ringMat.emissive.setHex(isSelected ? 0x0284c7 : meta.hex);
-      rig.ringMat.emissiveIntensity = isSelected ? 1.15 : tbl.status === "available" ? 0.5 : 0.85;
+      rig.ringMat.emissiveIntensity = isSelected ? 1.35 : liveState === "available" ? 0.65 : 1.05;
+
+      rig.padMat.color.setHex(isSelected ? 0x38bdf8 : meta.hex);
+      rig.padMat.opacity = liveState === "available" ? 0.16 : 0.34;
+
+      rig.coverMat.color.setHex(meta.hex);
+      rig.coverMat.emissive.setHex(meta.hex);
+      rig.coverMat.emissiveIntensity = liveState === "available" ? 0.18 : 0.42;
 
       rig.beaconMat.color.setHex(meta.hex);
       rig.beaconMat.emissive.setHex(meta.hex);
-      rig.reservedCard.visible = tbl.status === "booked";
-      rig.guestGroup.visible = tbl.status === "seated";
+      rig.reservedCard.visible = liveState === "booked" || liveState === "arriving_soon" || liveState === "overdue";
+      rig.guestGroup.visible = liveState === "seated";
 
-      const key = `${tbl.id}|${tbl.capacity}|${tbl.status}|${isAiBooked ? 1 : 0}|${isSelected ? 1 : 0}`;
+      const key = `${tbl.id}|${tbl.capacity}|${liveState}|${hintText}|${isAiBooked ? 1 : 0}|${isSelected ? 1 : 0}`;
       if (rig.lastKey !== key) {
         rig.lastKey = key;
-        const nextTex = drawBadgeTexture(tbl.id, tbl.capacity, tbl.status, isAiBooked, isSelected);
+        const nextTex = drawBadgeTexture(tbl.id, tbl.capacity, liveState, hintText, isAiBooked, isSelected);
         const sprMat = rig.labelSprite.material as THREE.SpriteMaterial;
         const oldTex = rig.labelTex;
         sprMat.map = nextTex;
@@ -406,6 +582,89 @@ export function Restaurant3DScene({
       }
     }
   }, [tables, selectedTableId]);
+
+  // Spawn 3D Dual Shockwave + Sparkle Confetti + Camera Fly whenever a real-time event fires
+  const spawnTableEffect = useCallback((tableId: string, kind: string) => {
+    const sr = sceneRefs.current;
+    const place = TABLE_PLACEMENTS[tableId];
+    if (!sr || !place) return;
+    const evColor = (EVENT_COLORS[kind] || EVENT_COLORS.booked).hex;
+
+    const fxGroup = new THREE.Group();
+    fxGroup.position.set(place.x, 0.09, place.z);
+
+    const ringGeo = new THREE.RingGeometry(0.8, 1.05, 36);
+    const ring1Mat = new THREE.MeshBasicMaterial({
+      color: evColor,
+      transparent: true,
+      opacity: 0.95,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring1 = new THREE.Mesh(ringGeo, ring1Mat);
+    ring1.rotation.x = -Math.PI / 2;
+    ring1.position.y = 0.05;
+    fxGroup.add(ring1);
+
+    const ring2Mat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const ring2 = new THREE.Mesh(ringGeo, ring2Mat);
+    ring2.rotation.x = -Math.PI / 2;
+    ring2.position.y = 0.06;
+    fxGroup.add(ring2);
+
+    const particleGeo = new THREE.OctahedronGeometry(0.085, 0);
+    const particleMat = new THREE.MeshBasicMaterial({
+      color: evColor,
+      transparent: true,
+      opacity: 1,
+    });
+    const particles: BurstParticle[] = [];
+    for (let i = 0; i < 22; i++) {
+      const ang = (i / 22) * Math.PI * 2 + (i % 3) * 0.25;
+      const spd = 1.2 + (i % 4) * 0.45;
+      const mesh = new THREE.Mesh(particleGeo, particleMat);
+      mesh.position.set(Math.cos(ang) * 0.25, 0.95, Math.sin(ang) * 0.25);
+      fxGroup.add(mesh);
+      particles.push({
+        mesh,
+        vx: Math.cos(ang) * spd,
+        vy: 3.1 + (i % 5) * 0.45,
+        vz: Math.sin(ang) * spd,
+      });
+    }
+
+    sr.scene.add(fxGroup);
+    effectsRef.current.push({
+      group: fxGroup,
+      ring1,
+      ring1Mat,
+      ring2,
+      ring2Mat,
+      particles,
+      particleMat,
+      tableId,
+      elapsed: 0,
+      duration: 2.35,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!latestEvent?.id || latestEvent.id === lastPlayedEventIdRef.current) return;
+    lastPlayedEventIdRef.current = latestEvent.id;
+    spawnTableEffect(latestEvent.tableId, latestEvent.kind);
+    const place = TABLE_PLACEMENTS[latestEvent.tableId];
+    if (place) {
+      const offsetX = place.x >= 2 ? 4.8 : 4.5;
+      const offsetZ = place.z >= 0 ? 5.2 : 5.6;
+      triggerFly([place.x + offsetX, 5.6, place.z + offsetZ], [place.x, 0.75, place.z], 0.9);
+    }
+  }, [latestEvent, spawnTableEffect, triggerFly]);
 
   // Build Three.js Scene + RoomEnvironment + PMREMGenerator + AnimationMixer once on mount
   useEffect(() => {
@@ -461,7 +720,6 @@ export function Restaurant3DScene({
     controls.autoRotateSpeed = 0.75;
     controls.update();
 
-    // Lights
     const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x475569, initDark ? 0.48 : 0.75);
     scene.add(hemiLight);
 
@@ -481,7 +739,7 @@ export function Restaurant3DScene({
     const root = new THREE.Group();
     scene.add(root);
 
-    // Base Architectural Plinth (24 x 15)
+    // Base Plinth & Floors
     const plinth = new THREE.Mesh(
       new THREE.BoxGeometry(24.2, 0.75, 15.2),
       new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.75, metalness: 0.1 })
@@ -490,7 +748,6 @@ export function Restaurant3DScene({
     plinth.receiveShadow = true;
     root.add(plinth);
 
-    // Indoor Oak Floor
     const indoorFloor = new THREE.Mesh(
       new THREE.BoxGeometry(13.4, 0.08, 12.6),
       new THREE.MeshStandardMaterial({ color: 0xd9b382, roughness: 0.55 })
@@ -499,7 +756,6 @@ export function Restaurant3DScene({
     indoorFloor.receiveShadow = true;
     root.add(indoorFloor);
 
-    // VIP Carpet Floor Wing
     const vipFloor = new THREE.Mesh(
       new THREE.BoxGeometry(13.0, 0.09, 4.9),
       new THREE.MeshStandardMaterial({ color: 0x312e81, roughness: 0.85 })
@@ -508,7 +764,6 @@ export function Restaurant3DScene({
     vipFloor.receiveShadow = true;
     root.add(vipFloor);
 
-    // Outdoor Garden Lawn + Timber Deck
     const gardenLawn = new THREE.Mesh(
       new THREE.BoxGeometry(9.6, 0.06, 14.0),
       new THREE.MeshStandardMaterial({ color: 0x3f7d47, roughness: 0.92 })
@@ -525,7 +780,7 @@ export function Restaurant3DScene({
     timberDeck.receiveShadow = true;
     root.add(timberDeck);
 
-    // Architectural Walls & Glass Windows
+    // Walls, Glass Windows, Bar, TV/Karaoke, Koi Pond, Garden Trees
     const wallMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.65 });
     const frameMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.5 });
     const glassMat = new THREE.MeshPhysicalMaterial({
@@ -537,7 +792,6 @@ export function Restaurant3DScene({
       transmission: 0.4,
     });
 
-    // Rear wall + VIP divider wall
     const rearWall = new THREE.Mesh(new THREE.BoxGeometry(13.4, 3.1, 0.22), wallMat);
     rearWall.position.set(-4.6, 1.55, -7.0);
     rearWall.castShadow = true;
@@ -550,7 +804,6 @@ export function Restaurant3DScene({
     leftWall.receiveShadow = true;
     root.add(leftWall);
 
-    // Restaurant neon-style signboard on rear wall
     const signTex = createSignTexture("BC Bistro & Call Center", "J.A.R.V.I.S รับจองโต๊ะ 24 ชม.");
     const signMesh = new THREE.Mesh(
       new THREE.BoxGeometry(5.2, 1.3, 0.14),
@@ -559,7 +812,6 @@ export function Restaurant3DScene({
     signMesh.position.set(-4.6, 2.35, -6.82);
     root.add(signMesh);
 
-    // VIP partition glass + center column
     const vipGlass = new THREE.Mesh(new THREE.BoxGeometry(10.8, 2.6, 0.08), glassMat);
     vipGlass.position.set(-4.6, 1.35, -2.0);
     root.add(vipGlass);
@@ -568,7 +820,6 @@ export function Restaurant3DScene({
     vipMidWall.castShadow = true;
     root.add(vipMidWall);
 
-    // Front Panoramic Glass Window Wall (showcases T01, T02, T03 window seats!)
     const frontGlass = new THREE.Mesh(new THREE.BoxGeometry(12.8, 2.5, 0.08), glassMat);
     frontGlass.position.set(-4.6, 1.35, 5.45);
     root.add(frontGlass);
@@ -578,12 +829,10 @@ export function Restaurant3DScene({
       mullion.castShadow = true;
       root.add(mullion);
     }
-    // Side glass divider between Indoor (T06) & Garden
     const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(0.08, 2.5, 7.2), glassMat);
     sideGlass.position.set(2.05, 1.35, 1.8);
     root.add(sideGlass);
 
-    // Drink Bar Counter inside near T02/T04
     const barMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.5 });
     const barCounter = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.05, 3.4), barMat);
     barCounter.position.set(-10.35, 0.55, 2.1);
@@ -591,7 +840,6 @@ export function Restaurant3DScene({
     barCounter.receiveShadow = true;
     root.add(barCounter);
 
-    // TV Screens & Karaoke inside V01 / V02
     const tv1 = new THREE.Mesh(
       new THREE.BoxGeometry(2.2, 1.2, 0.1),
       new THREE.MeshStandardMaterial({ color: 0x0f172a, emissive: 0x1d4ed8, emissiveIntensity: 0.45 })
@@ -606,7 +854,6 @@ export function Restaurant3DScene({
     tv2.position.set(-1.4, 1.85, -6.78);
     root.add(tv2);
 
-    // Decorative Koi Pond next to T09
     const pondBorder = new THREE.Mesh(
       new THREE.CylinderGeometry(1.75, 1.85, 0.22, 28),
       new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.85 })
@@ -622,7 +869,6 @@ export function Restaurant3DScene({
     pondWater.position.set(9.1, 0.13, -0.7);
     root.add(pondWater);
 
-    // Garden Pergola & Warm String Lights above T08/T10
     for (const [px, pz] of [
       [3.5, -6.2],
       [10.2, -6.2],
@@ -641,7 +887,6 @@ export function Restaurant3DScene({
       root.add(beam);
     }
 
-    // Fairy Light Bulbs
     const bulbMat = new THREE.MeshStandardMaterial({
       color: 0xfef08a,
       emissive: 0xfbbf24,
@@ -653,7 +898,6 @@ export function Restaurant3DScene({
       root.add(bulb);
     }
 
-    // Stylized Garden Trees (swayed by AnimationMixer!)
     const treeMeshes: THREE.Group[] = [];
     for (const [tx, tz, sc] of [
       [10.5, 4.6, 1.05],
@@ -683,7 +927,6 @@ export function Restaurant3DScene({
       root.add(tree);
     }
 
-    // Indoor & Garden & VIP Lighting
     const lamp1 = new THREE.PointLight(0xffedd5, initDark ? 3.2 : 1.35, 16, 1.6);
     lamp1.position.set(-7.0, 2.9, 2.0);
     scene.add(lamp1);
@@ -697,8 +940,8 @@ export function Restaurant3DScene({
     karaokeSpot.position.set(-4.5, 2.8, -4.4);
     scene.add(karaokeSpot);
 
-    // Build all 12 Interactive Tables + Rigs
-    const woodTopMat = new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.42, metalness: 0.05 });
+    // Build all 12 Interactive Tables + Vivid Status Rigs
+    const woodTopMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.45, metalness: 0.05 });
     const vipTopMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.25, metalness: 0.35 });
     const chairWoodMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.55 });
     const chairCushionMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.65 });
@@ -709,51 +952,68 @@ export function Restaurant3DScene({
     const clickableMeshes: THREE.Object3D[] = [];
     const guestColors = [0x38bdf8, 0xf472b6, 0xa78bfa, 0x34d399, 0xfbbf24, 0xfb7185];
 
-    const seedTables = tablesRef.current.length > 0
-      ? tablesRef.current
-      : Object.keys(TABLE_PLACEMENTS).map((id) => ({
-          id,
-          name: id,
-          zone: id.startsWith("V") ? "vip" : Number(id.slice(1)) >= 7 ? "outdoor" : "indoor",
-          zoneLabel: "",
-          capacity: id === "V02" ? 12 : id === "V01" ? 8 : id === "T06" || id === "T10" ? 6 : id === "T01" || id === "T02" || id === "T07" ? 2 : 4,
-          status: "available" as const,
-          activeBooking: null,
-        }));
+    const seedTables: Restaurant3DTable[] =
+      tablesRef.current.length > 0
+        ? tablesRef.current
+        : Object.keys(TABLE_PLACEMENTS).map((id) => ({
+            id,
+            name: id,
+            zone: id.startsWith("V") ? "vip" : Number(id.slice(1)) >= 7 ? "outdoor" : "indoor",
+            zoneLabel: "",
+            capacity: id === "V02" ? 12 : id === "V01" ? 8 : id === "T06" || id === "T10" ? 6 : id === "T01" || id === "T02" || id === "T07" ? 2 : 4,
+            status: "available" as const,
+            liveState: "available" as const,
+            arrivalHint: "พร้อมรับลูกค้าทันที",
+            activeBooking: null,
+          }));
 
     for (const tbl of seedTables) {
       const place = TABLE_PLACEMENTS[tbl.id];
       if (!place) continue;
+
+      const liveState = resolveLiveState(tbl);
+      const meta = LIVE_STATE_META[liveState];
 
       const group = new THREE.Group();
       group.position.set(place.x, 0.08, place.z);
       group.userData.tableId = tbl.id;
       root.add(group);
 
-      // Floor status halo ring
-      const radius = Math.max(place.w, place.d) * 0.66;
-      const ringMat = new THREE.MeshStandardMaterial({
-        color: STATUS_COLORS[tbl.status].hex,
-        emissive: STATUS_COLORS[tbl.status].hex,
-        emissiveIntensity: 0.55,
-        roughness: 0.3,
+      // 1. Floor glow pad + thick outer halo ring
+      const radius = Math.max(place.w, place.d) * 0.7;
+      const padMat = new THREE.MeshBasicMaterial({
+        color: meta.hex,
+        transparent: true,
+        opacity: liveState === "available" ? 0.16 : 0.34,
+        depthWrite: false,
       });
-      const ring = new THREE.Mesh(new THREE.RingGeometry(radius * 0.86, radius, 32), ringMat);
+      const pad = new THREE.Mesh(new THREE.CircleGeometry(radius * 0.9, 32), padMat);
+      pad.rotation.x = -Math.PI / 2;
+      pad.position.y = 0.018;
+      group.add(pad);
+
+      const ringMat = new THREE.MeshStandardMaterial({
+        color: meta.hex,
+        emissive: meta.hex,
+        emissiveIntensity: liveState === "available" ? 0.65 : 1.05,
+        roughness: 0.25,
+      });
+      const ring = new THREE.Mesh(new THREE.RingGeometry(radius * 0.82, radius * 1.02, 32), ringMat);
       ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.025;
+      ring.position.y = 0.028;
       group.add(ring);
 
-      // Invisible hit target cylinder for effortless click selection
+      // Hit mesh for pointer click
       const hitMesh = new THREE.Mesh(
-        new THREE.CylinderGeometry(radius, radius, 1.5, 16),
+        new THREE.CylinderGeometry(radius, radius, 1.7, 16),
         new THREE.MeshBasicMaterial({ visible: false })
       );
-      hitMesh.position.y = 0.75;
+      hitMesh.position.y = 0.85;
       hitMesh.userData.tableId = tbl.id;
       group.add(hitMesh);
       clickableMeshes.push(hitMesh);
 
-      // Tabletop
+      // 2. Tabletop frame + vivid colored tablecloth overlay
       const topMat = tbl.zone === "vip" ? vipTopMat : woodTopMat;
       const tabletop = place.round
         ? new THREE.Mesh(new THREE.CylinderGeometry(place.w * 0.52, place.w * 0.52, 0.09, 24), topMat)
@@ -765,7 +1025,23 @@ export function Restaurant3DScene({
       group.add(tabletop);
       clickableMeshes.push(tabletop);
 
-      // Table legs
+      const coverMat = new THREE.MeshStandardMaterial({
+        color: meta.hex,
+        emissive: meta.hex,
+        emissiveIntensity: liveState === "available" ? 0.18 : 0.42,
+        roughness: 0.4,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const cover = place.round
+        ? new THREE.Mesh(new THREE.CylinderGeometry(place.w * 0.44, place.w * 0.44, 0.025, 24), coverMat)
+        : new THREE.Mesh(new THREE.BoxGeometry(place.w * 0.86, 0.025, place.d * 0.82), coverMat);
+      cover.position.y = 0.815;
+      cover.userData.tableId = tbl.id;
+      group.add(cover);
+      clickableMeshes.push(cover);
+
+      // Legs
       if (place.round) {
         const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.28, 0.74, 14), legMetalMat);
         pedestal.position.y = 0.37;
@@ -787,7 +1063,7 @@ export function Restaurant3DScene({
         }
       }
 
-      // Chairs + Sofa + Seated Guests
+      // Chairs, Sofa & Guests
       const guestGroup = new THREE.Group();
       group.add(guestGroup);
       const seatCount = Math.max(2, Math.min(8, Math.round(tbl.capacity / (tbl.capacity >= 8 ? 2 : 1))));
@@ -806,7 +1082,6 @@ export function Restaurant3DScene({
 
       for (let i = 0; i < sidePerEdge; i++) {
         const xPos = sidePerEdge === 1 ? 0 : ((i / (sidePerEdge - 1)) - 0.5) * (place.w * 0.68);
-        // Front chair
         const chF = buildChairMesh(chairWoodMat, chairCushionMat);
         chF.position.set(xPos, 0, place.d * 0.62);
         chF.rotation.y = Math.PI;
@@ -816,7 +1091,6 @@ export function Restaurant3DScene({
         gF.position.set(xPos, 0, place.d * 0.58);
         guestGroup.add(gF);
 
-        // Back chair (skip if sofa occupies back)
         if (!place.sofa) {
           const chB = buildChairMesh(chairWoodMat, chairCushionMat);
           chB.position.set(xPos, 0, -place.d * 0.62);
@@ -828,36 +1102,37 @@ export function Restaurant3DScene({
         guestGroup.add(gB);
       }
 
-      guestGroup.visible = tbl.status === "seated";
+      guestGroup.visible = liveState === "seated";
 
-      // Small tent card on tabletop shown when status === "booked"
+      // Reserved pyramid marker on tabletop
       const reservedCard = new THREE.Mesh(
-        new THREE.ConeGeometry(0.16, 0.22, 4),
-        new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xd97706, emissiveIntensity: 0.45 })
+        new THREE.ConeGeometry(0.18, 0.26, 4),
+        new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 0.7 })
       );
-      reservedCard.position.set(0, 0.91, 0);
+      reservedCard.position.set(0, 0.94, 0);
       reservedCard.rotation.y = Math.PI / 4;
-      reservedCard.visible = tbl.status === "booked";
+      reservedCard.visible = liveState === "booked" || liveState === "arriving_soon" || liveState === "overdue";
       group.add(reservedCard);
 
-      // Animated floating diamond beacon above table
+      // Animated diamond status beacon
       const beaconMat = new THREE.MeshStandardMaterial({
-        color: STATUS_COLORS[tbl.status].hex,
-        emissive: STATUS_COLORS[tbl.status].hex,
-        emissiveIntensity: 0.9,
+        color: meta.hex,
+        emissive: meta.hex,
+        emissiveIntensity: 0.95,
         roughness: 0.2,
       });
-      const beaconMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), beaconMat);
+      const beaconMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.17, 0), beaconMat);
       beaconMesh.name = `beacon_${tbl.id}`;
-      beaconMesh.position.set(0, 1.55, 0);
+      beaconMesh.position.set(0, 1.56, 0);
       group.add(beaconMesh);
 
-      // Floating Sprite Badge
+      // 2-row high-contrast Sprite Badge
       const isAiBooked = Boolean(tbl.activeBooking && tbl.activeBooking.source === "ai_phone");
-      const tex = drawBadgeTexture(tbl.id, tbl.capacity, tbl.status, isAiBooked, selectedIdRef.current === tbl.id);
+      const hintText = tbl.arrivalHint || meta.label;
+      const tex = drawBadgeTexture(tbl.id, tbl.capacity, liveState, hintText, isAiBooked, selectedIdRef.current === tbl.id);
       const labelSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
-      labelSprite.position.set(0, 2.25, 0);
-      labelSprite.scale.set(2.3, 0.82, 1);
+      labelSprite.position.set(0, 2.34, 0);
+      labelSprite.scale.set(2.75, 0.94, 1);
       labelSprite.userData.tableId = tbl.id;
       group.add(labelSprite);
       clickableMeshes.push(labelSprite);
@@ -866,21 +1141,24 @@ export function Restaurant3DScene({
         id: tbl.id,
         group,
         ringMat,
+        padMat,
+        coverMat,
         beaconMesh,
         beaconMat,
         reservedCard,
         guestGroup,
         labelSprite,
         labelTex: tex,
-        lastKey: `${tbl.id}|${tbl.capacity}|${tbl.status}|${isAiBooked ? 1 : 0}|${selectedIdRef.current === tbl.id ? 1 : 0}`,
+        liveState,
+        isSelected: selectedIdRef.current === tbl.id,
+        lastKey: `${tbl.id}|${tbl.capacity}|${liveState}|${hintText}|${isAiBooked ? 1 : 0}|${selectedIdRef.current === tbl.id ? 1 : 0}`,
       });
     }
 
-    // Animated Objects with Three.js Keyframe AnimationMixer (webgl_animation_keyframes style!)
+    // Keyframe Animations (webgl_animation_keyframes AnimationMixer)
     const animatedRoot = new THREE.Group();
     root.add(animatedRoot);
 
-    // 1. Two Ceiling Fans spinning continuously
     const fanMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.5, roughness: 0.35 });
     const fans: THREE.Group[] = [];
     for (const [fx, fz] of [
@@ -902,7 +1180,6 @@ export function Restaurant3DScene({
       animatedRoot.add(fan);
     }
 
-    // 2. Koi Fish swimming in the garden pond
     const koiGroup = new THREE.Group();
     koiGroup.name = "koi_school";
     koiGroup.position.set(9.1, 0.25, -0.7);
@@ -921,7 +1198,6 @@ export function Restaurant3DScene({
     }
     animatedRoot.add(koiGroup);
 
-    // 3. Cute J.A.R.V.I.S Host Bot gliding along the central walkway!
     const jarvisBot = new THREE.Group();
     jarvisBot.name = "jarvis_host_bot";
     const botBody = new THREE.Mesh(
@@ -940,16 +1216,11 @@ export function Restaurant3DScene({
     jarvisBot.add(botHead);
     animatedRoot.add(jarvisBot);
 
-    // Build AnimationClips & KeyframeTracks for mixer
     const tracks: THREE.KeyframeTrack[] = [];
     for (let i = 0; i < fans.length; i++) {
-      tracks.push(
-        new THREE.NumberKeyframeTrack(`fan_${i}.rotation[y]`, [0, 2, 4], [0, Math.PI, Math.PI * 2])
-      );
+      tracks.push(new THREE.NumberKeyframeTrack(`fan_${i}.rotation[y]`, [0, 2, 4], [0, Math.PI, Math.PI * 2]));
     }
-    tracks.push(
-      new THREE.NumberKeyframeTrack("koi_school.rotation[y]", [0, 4, 8], [0, -Math.PI, -Math.PI * 2])
-    );
+    tracks.push(new THREE.NumberKeyframeTrack("koi_school.rotation[y]", [0, 4, 8], [0, -Math.PI, -Math.PI * 2]));
     tracks.push(
       new THREE.VectorKeyframeTrack(
         "jarvis_host_bot.position",
@@ -960,19 +1231,13 @@ export function Restaurant3DScene({
     treeMeshes.forEach((tr, idx) => {
       tr.name = `tree_crown_${idx}`;
       tracks.push(
-        new THREE.NumberKeyframeTrack(
-          `tree_crown_${idx}.rotation[z]`,
-          [0, 2.5, 5],
-          [-0.04, 0.04, -0.04]
-        )
+        new THREE.NumberKeyframeTrack(`tree_crown_${idx}.rotation[z]`, [0, 2.5, 5], [-0.04, 0.04, -0.04])
       );
     });
 
     const mixer = new THREE.AnimationMixer(animatedRoot);
-    const mainClip = new THREE.AnimationClip("RestaurantAmbient", -1, tracks);
-    mixer.clipAction(mainClip).play();
+    mixer.clipAction(new THREE.AnimationClip("RestaurantAmbient", -1, tracks)).play();
 
-    // Beacon bobbing clip inside root
     const beaconTracks: THREE.KeyframeTrack[] = [];
     let bi = 0;
     for (const rig of rigs.values()) {
@@ -1014,11 +1279,8 @@ export function Restaurant3DScene({
       karaokeSpot,
     };
 
-    // Cancel camera tween if user drags/zooms manually
     const onControlStart = () => {
-      if (sceneRefs.current) {
-        sceneRefs.current.fly.active = false;
-      }
+      if (sceneRefs.current) sceneRefs.current.fly.active = false;
       renderer.domElement.style.cursor = "grabbing";
     };
     const onControlEnd = () => {
@@ -1027,7 +1289,6 @@ export function Restaurant3DScene({
     controls.addEventListener("start", onControlStart);
     controls.addEventListener("end", onControlEnd);
 
-    // Raycasting on pointer click (ignore drag movements > 6px)
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let downX = 0;
@@ -1045,15 +1306,12 @@ export function Restaurant3DScene({
       const hits = raycaster.intersectObjects(clickableMeshes, false);
       if (hits.length > 0) {
         const hitId = hits[0].object.userData?.tableId as string | undefined;
-        if (hitId) {
-          onSelectRef.current?.(hitId);
-        }
+        if (hitId) onSelectRef.current?.(hitId);
       }
     };
     renderer.domElement.addEventListener("pointerdown", onPointerDown);
     renderer.domElement.addEventListener("pointerup", onPointerUp);
 
-    // Responsive ResizeObserver
     const ro = new ResizeObserver(() => {
       if (!container) return;
       const w = Math.max(320, container.clientWidth);
@@ -1065,12 +1323,82 @@ export function Restaurant3DScene({
     ro.observe(container);
 
     const clock = new THREE.Clock();
+    let totalElapsed = 0;
     let rafId = 0;
     const animate = () => {
       rafId = requestAnimationFrame(animate);
       const delta = Math.min(clock.getDelta(), 0.1);
+      totalElapsed += delta;
       mixer.update(delta);
       beaconMixer.update(delta);
+
+      // Pulse approaching / overdue tables vividly
+      const pulseWave = 0.5 + 0.5 * Math.sin(totalElapsed * 5.2);
+      for (const rig of rigs.values()) {
+        if (LIVE_STATE_META[rig.liveState].pulse) {
+          rig.ringMat.emissiveIntensity = 0.75 + pulseWave * 1.15;
+          rig.coverMat.emissiveIntensity = 0.35 + pulseWave * 0.55;
+          rig.padMat.opacity = 0.25 + pulseWave * 0.32;
+          const sc = 0.95 + pulseWave * 0.32;
+          rig.beaconMesh.scale.set(sc, sc, sc);
+        } else {
+          rig.beaconMesh.scale.set(1, 1, 1);
+        }
+      }
+
+      // Update active shockwave, sparkle burst & table bounce animations
+      const nextEffects: TransientEffect[] = [];
+      for (const fx of effectsRef.current) {
+        fx.elapsed += delta;
+        const p = Math.min(1, fx.elapsed / fx.duration);
+        const rig = rigs.get(fx.tableId);
+        if (p < 1) {
+          // Expanding dual rings
+          const s1 = 0.7 + p * 2.5;
+          fx.ring1.scale.set(s1, s1, 1);
+          fx.ring1Mat.opacity = Math.max(0, 0.95 * (1 - p));
+          const p2 = Math.max(0, (fx.elapsed - 0.2) / (fx.duration - 0.2));
+          const s2 = 0.6 + p2 * 2.3;
+          fx.ring2.scale.set(s2, s2, 1);
+          fx.ring2Mat.opacity = p2 > 0 ? Math.max(0, 0.8 * (1 - p2)) : 0;
+
+          // Sparkle fountain particles
+          fx.particleMat.opacity = Math.max(0, 1 - Math.pow(p, 1.4));
+          for (const pt of fx.particles) {
+            pt.mesh.position.x += pt.vx * delta;
+            pt.mesh.position.y += pt.vy * delta;
+            pt.mesh.position.z += pt.vz * delta;
+            pt.vy -= 5.8 * delta;
+            if (pt.mesh.position.y < 0.1) {
+              pt.mesh.position.y = 0.1;
+              pt.vy *= -0.35;
+            }
+            pt.mesh.rotation.x += delta * 6;
+            pt.mesh.rotation.y += delta * 5;
+          }
+
+          // Elastic table bounce during first 0.75s
+          if (rig) {
+            if (fx.elapsed < 0.75) {
+              const bp = fx.elapsed / 0.75;
+              const bounce = 1 + Math.sin(bp * Math.PI * 2.5) * 0.14 * (1 - bp);
+              rig.group.scale.set(bounce, bounce, bounce);
+            } else {
+              rig.group.scale.set(1, 1, 1);
+            }
+          }
+          nextEffects.push(fx);
+        } else {
+          if (rig) rig.group.scale.set(1, 1, 1);
+          scene.remove(fx.group);
+          fx.ring1.geometry.dispose();
+          fx.ring1Mat.dispose();
+          fx.ring2Mat.dispose();
+          if (fx.particles[0]) fx.particles[0].mesh.geometry.dispose();
+          fx.particleMat.dispose();
+        }
+      }
+      effectsRef.current = nextEffects;
 
       const sr = sceneRefs.current;
       if (sr?.fly.active) {
@@ -1094,6 +1422,15 @@ export function Restaurant3DScene({
       controls.removeEventListener("end", onControlEnd);
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointerup", onPointerUp);
+      for (const fx of effectsRef.current) {
+        scene.remove(fx.group);
+        fx.ring1.geometry.dispose();
+        fx.ring1Mat.dispose();
+        fx.ring2Mat.dispose();
+        if (fx.particles[0]) fx.particles[0].mesh.geometry.dispose();
+        fx.particleMat.dispose();
+      }
+      effectsRef.current = [];
       controls.dispose();
       signTex.dispose();
       for (const rig of rigs.values()) {
@@ -1122,10 +1459,20 @@ export function Restaurant3DScene({
     [tables, selectedTableId]
   );
 
+  const selectedState: TableLiveState = selectedTable ? resolveLiveState(selectedTable) : "available";
+
   return (
-    <section className="cc-panel overflow-hidden p-4">
+    <section
+      ref={sectionRef}
+      className={
+        inFullscreen
+          ? "fixed inset-0 z-[9999] flex h-[100dvh] w-[100vw] flex-col overflow-hidden p-4"
+          : "cc-panel overflow-hidden p-4"
+      }
+      style={inFullscreen ? { background: "var(--cc-bg)" } : undefined}
+    >
       {/* 3D Camera & Rotation HUD Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 pb-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="cc-icon-tile tone-ai h-8 w-8">
             <Camera className="h-4 w-4" aria-hidden="true" />
@@ -1134,8 +1481,14 @@ export function Restaurant3DScene({
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-bold cc-text">จำลองร้านอาหาร 3 มิติ (Three.js 3D)</h3>
               <span className="cc-chip tone-live">คลิกโต๊ะเพื่อส่องใกล้</span>
+              {lastUpdated && (
+                <span className="cc-chip tone-in font-mono tabular-nums">
+                  <span className="cc-led cc-led--blink" />
+                  <span>LIVE {lastUpdated}</span>
+                </span>
+              )}
             </div>
-            <p className="text-[11px] cc-muted">ลากหมุนดูรอบร้านได้อิสระ • สถานะโต๊ะซิงก์เรียลไทม์ 100%</p>
+            <p className="text-[11px] cc-muted">ลากหมุนดูรอบร้านได้อิสระ • สีโต๊ะและป้ายอัปเดตเรียลไทม์อัตโนมัติ</p>
           </div>
         </div>
 
@@ -1169,23 +1522,45 @@ export function Restaurant3DScene({
             {autoTour ? <Pause className="h-3.5 w-3.5" aria-hidden="true" /> : <Play className="h-3.5 w-3.5" aria-hidden="true" />}
             <span>ทัวร์มุมกล้อง</span>
           </button>
+          {!inFullscreen && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="cc-btn h-8 px-2.5 text-xs"
+              title={expanded ? "ย่อความสูงจอ 3D" : "ขยายความสูงจอ 3D"}
+            >
+              {expanded ? <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" /> : <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />}
+              <span>{expanded ? "ย่อจอ" : "ขยายจอ"}</span>
+            </button>
+          )}
+          {onToggleVoiceAlert && (
+            <button
+              type="button"
+              onClick={onToggleVoiceAlert}
+              className={`cc-btn h-8 px-2.5 text-xs ${voiceAlertEnabled ? "cc-btn--tone tone-held" : ""}`}
+              title="เปิด/ปิด เสียงพูดแจ้งเตือนเมื่อมีการจองหรือยกเลิกโต๊ะ"
+            >
+              {voiceAlertEnabled ? <Volume2 className="h-3.5 w-3.5" aria-hidden="true" /> : <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />}
+              <span>{voiceAlertEnabled ? "เสียงเตือนเปิด" : "ปิดเสียงเตือน"}</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="cc-btn h-8 px-2.5 text-xs"
-            title={expanded ? "ย่อความสูงจอ 3D" : "ขยายความสูงจอ 3D"}
+            onClick={() => toggleFullscreen()}
+            className={`cc-btn h-8 px-2.5 text-xs ${inFullscreen ? "cc-btn--tone tone-danger" : "cc-btn--tone tone-live"}`}
+            title={inFullscreen ? "ออกจากโหมดเต็มจอ (ESC)" : "แสดงร้านอาหาร 3D เต็มหน้าจอ"}
           >
-            {expanded ? <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" /> : <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />}
-            <span>{expanded ? "ย่อจอ" : "ขยายจอ"}</span>
+            {inFullscreen ? <Shrink className="h-3.5 w-3.5" aria-hidden="true" /> : <Expand className="h-3.5 w-3.5" aria-hidden="true" />}
+            <span>{inFullscreen ? "ออกจากเต็มจอ" : "เต็มจอ"}</span>
           </button>
         </div>
       </div>
 
       {/* WebGL Canvas Container */}
       <div
-        className="relative w-full overflow-hidden rounded-xl transition-all duration-300"
+        className={`relative w-full overflow-hidden rounded-xl transition-all duration-300 ${inFullscreen ? "min-h-0 flex-1" : ""}`}
         style={{
-          height: expanded ? "640px" : "460px",
+          height: inFullscreen ? undefined : expanded ? "640px" : "460px",
           border: "1px solid var(--cc-border)",
         }}
       >
@@ -1197,26 +1572,138 @@ export function Restaurant3DScene({
           <div ref={mountRef} className="h-full w-full" aria-label="แบบจำลองร้านอาหาร 3 มิติ" />
         )}
 
-        {/* Compact Legend Overlay (Top-Left) */}
+        {/* 5-State Color Legend + Live Stats Overlay (Top-Left) */}
         <div
-          className="pointer-events-none absolute left-3 top-3 flex flex-wrap items-center gap-1.5 rounded-xl px-2.5 py-1.5 backdrop-blur-md"
+          className="pointer-events-none absolute left-3 top-3 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1.5 rounded-xl px-2.5 py-1.5 backdrop-blur-md"
           style={{
-            background: theme === "dark" ? "rgba(15, 23, 42, 0.78)" : "rgba(255, 255, 255, 0.85)",
+            background: theme === "dark" ? "rgba(15, 23, 42, 0.84)" : "rgba(255, 255, 255, 0.90)",
             border: "1px solid var(--cc-border)",
           }}
         >
-          <span className="cc-chip tone-in">ว่าง</span>
-          <span className="cc-chip tone-held">จองแล้ว</span>
-          <span className="cc-chip tone-ai">กำลังนั่งทาน</span>
+          {(["available", "booked", "arriving_soon", "overdue", "seated"] as TableLiveState[]).map((st) => {
+            const meta = LIVE_STATE_META[st];
+            const count =
+              st === "available"
+                ? stats?.availableCount
+                : st === "booked"
+                  ? stats?.bookedCount
+                  : st === "arriving_soon"
+                    ? stats?.arrivingSoonCount
+                    : st === "overdue"
+                      ? stats?.overdueCount
+                      : stats?.seatedCount;
+            return (
+              <span
+                key={st}
+                className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                style={{
+                  background: theme === "dark" ? "rgba(30, 41, 59, 0.85)" : "rgba(241, 245, 249, 0.95)",
+                  color: theme === "dark" ? "#f8fafc" : "#0f172a",
+                  border: `1.5px solid ${meta.css}`,
+                }}
+              >
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${meta.pulse ? "animate-ping" : ""}`}
+                  style={{ backgroundColor: meta.css }}
+                />
+                <span>{meta.label}</span>
+                {typeof count === "number" && <span className="tabular-nums opacity-85">({count})</span>}
+              </span>
+            );
+          })}
         </div>
+
+        {/* Pending Staff Acknowledge Overlay Banner (Top-Right — visible in Normal & Full Screen) */}
+        {pendingAlerts.length > 0 && (
+          <div
+            className="cc-panel absolute right-3 top-14 z-10 w-[min(360px,calc(100%-1.5rem))] space-y-2 p-3 shadow-xl sm:top-3"
+            style={{
+              background: "var(--cc-drawer)",
+              border: `2px solid ${(EVENT_COLORS[pendingAlerts[0].kind] || EVENT_COLORS.booked).css}`,
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <BellRing className="h-4 w-4 animate-bounce text-amber-500" aria-hidden="true" />
+                <span className="text-xs font-bold cc-text">
+                  แจ้งเตือนใหม่รอรับทราบ ({pendingAlerts.length})
+                </span>
+              </div>
+              {pendingAlerts[0].source === "ai_phone" && (
+                <span className="cc-chip tone-ai text-[10px]">
+                  <Bot className="h-3 w-3" aria-hidden="true" />
+                  <span>AI รับสาย</span>
+                </span>
+              )}
+            </div>
+            <div className="space-y-1 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-bold text-white"
+                  style={{ backgroundColor: (EVENT_COLORS[pendingAlerts[0].kind] || EVENT_COLORS.booked).css }}
+                >
+                  {(EVENT_COLORS[pendingAlerts[0].kind] || EVENT_COLORS.booked).label}
+                </span>
+                <span className="font-bold tabular-nums cc-text">โต๊ะ {pendingAlerts[0].tableId}</span>
+                <span className="cc-muted">• {pendingAlerts[0].zoneLabel}</span>
+              </div>
+              <p className="tabular-nums cc-muted">
+                {pendingAlerts[0].customerName ? `${pendingAlerts[0].customerName} • ` : ""}
+                {pendingAlerts[0].partySize} ท่าน • {pendingAlerts[0].startTime} น.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onReplayAlertVoice && (
+                <button
+                  type="button"
+                  onClick={() => onReplayAlertVoice(pendingAlerts[0])}
+                  className="cc-btn cc-btn--tone tone-held h-7 px-2 text-[11px]"
+                >
+                  <Volume2 className="h-3 w-3" aria-hidden="true" />
+                  <span>ฟังเสียง</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectTable?.(pendingAlerts[0].tableId);
+                  spawnTableEffect(pendingAlerts[0].tableId, pendingAlerts[0].kind);
+                }}
+                className="cc-btn h-7 px-2 text-[11px]"
+              >
+                <Compass className="h-3 w-3" aria-hidden="true" />
+                <span>ส่องโต๊ะ</span>
+              </button>
+              {!readOnly && onAcknowledgeAlert && (
+                <button
+                  type="button"
+                  onClick={() => onAcknowledgeAlert(pendingAlerts[0].id)}
+                  className="cc-btn cc-btn--solid tone-in h-7 px-2.5 text-[11px]"
+                >
+                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                  <span>รับทราบแล้ว</span>
+                </button>
+              )}
+              {!readOnly && pendingAlerts.length > 1 && onAcknowledgeAllAlerts && (
+                <button
+                  type="button"
+                  onClick={onAcknowledgeAllAlerts}
+                  className="cc-btn h-7 px-2 text-[11px]"
+                >
+                  รับทราบทั้งหมด
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Selected Table Inspector Card (Bottom-Left) */}
         {selectedTable && (
           <div
-            className="cc-panel absolute bottom-3 left-3 z-10 w-[min(360px,calc(100%-1.5rem))] space-y-2.5 p-3.5 shadow-xl"
+            className="cc-panel absolute bottom-3 left-3 z-10 w-[min(370px,calc(100%-1.5rem))] space-y-2.5 p-3.5 shadow-xl"
             style={{
               background: "var(--cc-drawer)",
-              border: "1px solid var(--cc-border-strong)",
+              border: `2px solid ${LIVE_STATE_META[selectedState].css}`,
             }}
           >
             <div className="flex items-start justify-between gap-2">
@@ -1227,8 +1714,14 @@ export function Restaurant3DScene({
                   <Users className="h-3 w-3" aria-hidden="true" />
                   <span>{selectedTable.capacity} ที่นั่ง</span>
                 </span>
-                <span className={`cc-chip ${STATUS_COLORS[selectedTable.status].tone}`}>
-                  {STATUS_COLORS[selectedTable.status].label}
+                <span
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold"
+                  style={{
+                    backgroundColor: LIVE_STATE_META[selectedState].css,
+                    color: selectedState === "booked" ? "#0f172a" : "#ffffff",
+                  }}
+                >
+                  {LIVE_STATE_META[selectedState].label}
                 </span>
               </div>
               <button
@@ -1240,6 +1733,10 @@ export function Restaurant3DScene({
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
+
+            {selectedTable.arrivalHint && (
+              <p className="text-xs font-semibold cc-text">{selectedTable.arrivalHint}</p>
+            )}
 
             {selectedTable.features && selectedTable.features.length > 0 && (
               <div className="flex flex-wrap gap-1">

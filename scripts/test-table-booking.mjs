@@ -110,6 +110,29 @@ try {
   assert.equal(cancelled.booking.status, "cancelled");
   assert.equal(store.checkAvailability({ date: "2026-12-10", time: "19:00", partySize: 8, tableId: "V01" }).requestedTableAvailable, true);
 
+  // 10. 5-state live status + arrivalHint + countdowns + persistent alerts & staff acknowledge
+  store.seedDemoBookings("");
+  const todayOv = store.getOverview({});
+  assert.ok(todayOv.serverTime, "overview must include serverTime");
+  const statesSeen = new Set(todayOv.tables.map((t) => t.liveState));
+  assert.ok(statesSeen.has("available"), "must have available state");
+  assert.ok(statesSeen.has("seated"), "must have seated state");
+  assert.ok(todayOv.tables.every((t) => typeof t.arrivalHint === "string" && t.arrivalHint.length > 0), "all tables must include arrivalHint");
+  const seatedTbl = todayOv.tables.find((t) => t.liveState === "seated");
+  assert.ok(seatedTbl && seatedTbl.minutesUntil === 0);
+
+  // Alert creation + viewer sanitization + acknowledge lifecycle
+  assert.ok(Array.isArray(todayOv.alerts) && todayOv.alerts.length > 0, "overview must include alerts");
+  assert.ok(todayOv.stats.unacknowledgedAlerts > 0, "must track unacknowledgedAlerts count");
+  const viewerToday = store.sanitizeOverviewForViewer(todayOv);
+  assert.equal(viewerToday.alerts[0].customerName, "ลูกค้า (ปกปิด)");
+  const ackOne = store.acknowledgeAlert(todayOv.alerts[0].id, "แอดมินทดสอบ");
+  assert.equal(ackOne.ok, true);
+  assert.ok(ackOne.alert.acknowledgedAt);
+  const ackAll = store.acknowledgeAllAlerts("แอดมินทดสอบ");
+  assert.equal(ackAll.ok, true);
+  assert.equal(store.getOverview({}).stats.unacknowledgedAlerts, 0, "all alerts should now be acknowledged");
+
   console.log("ALL_TABLE_BOOKING_TESTS_PASSED");
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
