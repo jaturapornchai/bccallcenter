@@ -5,6 +5,7 @@ import datetime
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JARVIS_DIR = os.path.join(ROOT, "jarvis")
@@ -55,6 +56,52 @@ class TestTableTools(unittest.TestCase):
         self.assertIn("T03", formatted)
         self.assertIn("4 ที่นั่ง", formatted)
         self.assertIn("ติดหน้าต่าง", formatted)
+
+    def test_requires_real_name_and_never_exposes_booking_code(self) -> None:
+        self.assertTrue(table_tools._is_missing_or_generic_name(""))
+        self.assertTrue(table_tools._is_missing_or_generic_name("ลูกค้า"))
+        self.assertTrue(table_tools._is_missing_or_generic_name("คุณลูกค้า"))
+        self.assertTrue(table_tools._is_missing_or_generic_name("0812345678"))
+        self.assertFalse(table_tools._is_missing_or_generic_name("คุณสมชาย"))
+        self.assertFalse(table_tools._is_missing_or_generic_name("จืด"))
+
+        _, msg_empty = table_tools.book_table(customer_name="", time="18:00", caller_phone="0812345678")
+        self.assertIn("ถามชื่อผู้จอง", msg_empty)
+        _, msg_generic = table_tools.book_table(customer_name="ลูกค้า", time="18:00", caller_phone="0812345678")
+        self.assertIn("ถามชื่อผู้จอง", msg_generic)
+
+        fake_bk = {
+            "ok": True,
+            "booking": {
+                "id": "BK-20261210-ABCD",
+                "tableId": "T03",
+                "zoneLabel": "ในร้าน (แอร์)",
+                "date": "2026-12-10",
+                "startTime": "18:00",
+                "endTime": "20:00",
+                "partySize": 4,
+                "customerName": "คุณสมชาย",
+            },
+            "table": {"capacity": 4, "highlight": "ติดหน้าต่างบานใหญ่"},
+        }
+        with patch.object(table_tools, "_http_post", return_value=fake_bk):
+            cards, txt = table_tools.book_table(customer_name="คุณสมชาย", time="18:00", caller_phone="0812345678")
+        self.assertNotIn("BK-", txt)
+        self.assertNotIn("รหัสจอง", txt)
+        self.assertIn("คุณสมชาย", txt)
+        self.assertNotIn("BK-", cards[0]["title"])
+
+        fake_list = {"ok": True, "bookings": [fake_bk["booking"]]}
+        with patch.object(table_tools, "_http_get", return_value=fake_list):
+            _, list_txt = table_tools.list_table_bookings(caller_phone="0812345678")
+        self.assertNotIn("BK-", list_txt)
+        self.assertNotIn("รหัส", list_txt)
+        self.assertIn("คุณสมชาย", list_txt)
+
+        with patch.object(table_tools, "_http_post", return_value=fake_bk):
+            _, cancel_txt = table_tools.cancel_table_booking(caller_phone="0812345678", table_id="T03")
+        self.assertNotIn("BK-", cancel_txt)
+        self.assertNotIn("รหัส", cancel_txt)
 
 
 if __name__ == "__main__":

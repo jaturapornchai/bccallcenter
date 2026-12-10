@@ -175,6 +175,34 @@ def _http_post(path: str, body: dict[str, Any]) -> dict:
         return r.json()
 
 
+_GENERIC_NAMES = frozenset({
+    "ลูกค้า",
+    "คุณลูกค้า",
+    "ผู้โทร",
+    "ผู้จอง",
+    "ไม่ระบุ",
+    "ไม่ทราบ",
+    "ไม่มี",
+    "unknown",
+    "customer",
+    "guest",
+    "caller",
+    "none",
+    "null",
+})
+
+
+def _is_missing_or_generic_name(raw: str = "") -> bool:
+    s = re.sub(r"\s+", " ", str(raw or "").strip())
+    if len(s) < 2:
+        return True
+    if s.lower() in _GENERIC_NAMES:
+        return True
+    if not re.search(r"[ก-๙a-zA-Z\u0E80-\u0EFF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]", s):
+        return True
+    return False
+
+
 def _format_table_choice(t: dict[str, Any]) -> str:
     tid = t.get("id", "")
     zone = t.get("zoneLabel") or t.get("zone") or ""
@@ -238,11 +266,11 @@ def check_table_availability(date="", time="", party_size=2, table_id="", zone="
 
 
 def book_table(customer_name="", phone="", date="", time="", party_size=2, table_id="", zone="", preference="", note="", caller_phone="", caller_name=""):
-    """Book a restaurant table atomically; refuses overlapping slots and suggests highlighted alternatives."""
+    """Book a restaurant table atomically; requires caller's real name and omits internal booking IDs from speech."""
     cname = str(customer_name or caller_name or "").strip()
     cphone = re.sub(r"[^\d+]", "", str(phone or caller_phone or "").strip())
-    if not cname:
-        return [], "ยังไม่ได้จอง กรุณาถามชื่อลูกค้าก่อนทำการจองโต๊ะครับ"
+    if _is_missing_or_generic_name(cname):
+        return [], "ยังไม่ได้จอง กรุณาถามชื่อผู้จองจากลูกค้าก่อนทำการจองโต๊ะครับ"
     if len(cphone) < 9:
         return [], "ยังไม่ได้จอง กรุณายืนยันเบอร์โทรศัพท์ติดต่อกลับก่อนทำการจองโต๊ะครับ"
     if not str(time or "").strip():
@@ -284,13 +312,13 @@ def book_table(customer_name="", phone="", date="", time="", party_size=2, table
     cap = tbl.get("capacity") or bk.get("partySize", size)
     hl_part = f" (รองรับ {cap} ที่นั่ง — {hl})" if hl else ""
     txt = (
-        f"จองโต๊ะสำเร็จแล้ว รหัสจอง {bk.get('id', '')} โต๊ะ {bk.get('tableId', '')} "
+        f"จองโต๊ะสำเร็จแล้ว โต๊ะ {bk.get('tableId', '')} "
         f"({bk.get('zoneLabel', '')}){hl_part} วันที่ {bk.get('date', d_str)} เวลา {bk.get('startTime', t_str)} ถึง {bk.get('endTime', '')} น. "
         f"สำหรับ {bk.get('partySize', size)} ท่าน ชื่อผู้จอง {bk.get('customerName', cname)}"
     )
     card = {
         "source": "table_booking",
-        "title": f"จองโต๊ะ {bk.get('tableId', '')} สำเร็จ ({bk.get('id', '')})",
+        "title": f"จองโต๊ะ {bk.get('tableId', '')} สำเร็จ",
         "snippet": txt,
         "url": None,
     }
@@ -310,7 +338,7 @@ def list_table_bookings(phone="", caller_phone=""):
     if not bks:
         return [], "ไม่พบรายการจองโต๊ะที่ยังเปิดอยู่สำหรับเบอร์โทรนี้ครับ"
     lines = [
-        f"- รหัส {b.get('id')} โต๊ะ {b.get('tableId')} วันที่ {b.get('date')} เวลา {b.get('startTime')}-{b.get('endTime')} น. ({b.get('partySize')} ท่าน สถานะ {b.get('status')})"
+        f"- โต๊ะ {b.get('tableId')} ({b.get('zoneLabel', '')}) วันที่ {b.get('date')} เวลา {b.get('startTime')}-{b.get('endTime')} น. ({b.get('partySize')} ท่าน ชื่อผู้จอง {b.get('customerName', '')})"
         for b in bks[:5]
     ]
     txt = "รายการจองโต๊ะของเบอร์นี้:\n" + "\n".join(lines)
@@ -318,13 +346,13 @@ def list_table_bookings(phone="", caller_phone=""):
 
 
 def cancel_table_booking(booking_id="", phone="", date="", table_id="", caller_phone=""):
-    """Cancel an active restaurant booking by booking ID or phone/table/date."""
+    """Cancel an active restaurant booking by phone/table/date without asking caller for long IDs."""
     cphone = re.sub(r"[^\d+]", "", str(phone or caller_phone or "").strip())
     bid = str(booking_id or "").strip().upper()
     tid = _normalize_table_id(table_id)
     d_str = parse_thai_date(date) if str(date or "").strip() else ""
     if not bid and len(cphone) < 9:
-        return [], "กรุณาระบุรหัสจองหรือยืนยันเบอร์โทรศัพท์ก่อนยกเลิกการจองโต๊ะครับ"
+        return [], "กรุณายืนยันเบอร์โทรศัพท์หรือชื่อและโต๊ะที่จองไว้ก่อนยกเลิกการจองโต๊ะครับ"
     try:
         res = _http_post(
             "/api/internal/tables/cancel",
@@ -335,7 +363,7 @@ def cancel_table_booking(booking_id="", phone="", date="", table_id="", caller_p
     if not res.get("ok"):
         return [], res.get("error") or "ไม่พบรายการจองที่ต้องการยกเลิกครับ"
     bk = res.get("booking") or {}
-    txt = f"ยกเลิกรายการจอง {bk.get('id', '')} โต๊ะ {bk.get('tableId', '')} วันที่ {bk.get('date', '')} เวลา {bk.get('startTime', '')} น. เรียบร้อยแล้ว โต๊ะกลับมาว่างแล้วครับ"
+    txt = f"ยกเลิกการจองโต๊ะ {bk.get('tableId', '')} วันที่ {bk.get('date', '')} เวลา {bk.get('startTime', '')} น. เรียบร้อยแล้ว โต๊ะกลับมาว่างแล้วครับ"
     return [{"source": "table_booking", "title": f"ยกเลิกจองโต๊ะ {bk.get('tableId', '')} แล้ว", "snippet": txt, "url": None}], txt
 
 
@@ -359,11 +387,11 @@ def build_table_tool_specs(tool_spec_fn):
         ),
         tool_spec_fn(
             "book_table",
-            "จองโต๊ะอาหารให้ลูกค้าและตรวจชนคิวอัตโนมัติ (ถ้าโต๊ะถูกจองแล้วระบบจะปฏิเสธและบอกโต๊ะว่างอื่น) ต้องมีชื่อลูกค้า เบอร์โทร และเวลาก่อนเรียก",
+            "จองโต๊ะอาหารให้ลูกค้าและตรวจชนคิวอัตโนมัติ (ถ้าโต๊ะถูกจองแล้วระบบจะปฏิเสธและบอกโต๊ะว่างอื่น) ต้องถามชื่อจริงของผู้จอง เบอร์โทร และเวลาก่อนเรียกเสมอ และห้ามบอกรหัสจองให้ลูกค้าฟัง",
             {
                 "type": "object",
                 "properties": {
-                    "customer_name": {"type": "string", "description": "ชื่อผู้จอง"},
+                    "customer_name": {"type": "string", "description": "ชื่อจริงหรือชื่อเล่นผู้จอง (ถ้ายังไม่รู้ให้ถามลูกค้าก่อน ห้ามใส่คำว่าลูกค้า)"},
                     "phone": {"type": "string", "description": "เบอร์โทรติดต่อกลับ (ถ้าไม่ระบุจะใช้เบอร์สายเข้า)"},
                     "date": {"type": "string", "description": "วันที่จอง เช่น วันนี้, พรุ่งนี้, YYYY-MM-DD"},
                     "time": {"type": "string", "description": "เวลาจอง เช่น 18:00, สองทุ่ม"},
@@ -389,11 +417,10 @@ def build_table_tool_specs(tool_spec_fn):
         ),
         tool_spec_fn(
             "cancel_table_booking",
-            "ยกเลิกการจองโต๊ะอาหารของลูกค้าตามรหัสจองหรือเบอร์โทร/โต๊ะ/วันที่ เพื่อให้โต๊ะกลับมาว่าง",
+            "ยกเลิกการจองโต๊ะอาหารของลูกค้าตามเบอร์โทร โต๊ะ หรือวันที่ เพื่อให้โต๊ะกลับมาว่าง (ไม่ต้องถามรหัสจองจากลูกค้า)",
             {
                 "type": "object",
                 "properties": {
-                    "booking_id": {"type": "string", "description": "รหัสจอง เช่น BK-20261210-ABCD (ถ้าทราบ)"},
                     "phone": {"type": "string", "description": "เบอร์โทรผู้จอง"},
                     "date": {"type": "string", "description": "วันที่จอง"},
                     "table_id": {"type": "string", "description": "รหัสโต๊ะ เช่น T03"},

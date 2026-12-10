@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bot,
+  Box,
   Calendar,
   CheckCircle2,
   Clock,
@@ -20,6 +21,7 @@ import {
   UtensilsCrossed,
   X,
 } from "lucide-react";
+import { Restaurant3DScene } from "@/components/Restaurant3DScene";
 
 interface TableBooking {
   id: string;
@@ -80,6 +82,7 @@ interface OverviewResponse {
 }
 
 export interface TableBookingWorkspaceProps {
+  theme?: "light" | "dark";
   readOnly?: boolean;
   syncVersion?: number;
   onNotify?: (msg: string) => void;
@@ -125,11 +128,13 @@ const BOOKING_STATUS_FILTERS: Array<{ value: "all" | TableBooking["status"]; lab
 ];
 
 export function TableBookingWorkspace({
+  theme = "light",
   readOnly = false,
   syncVersion = 0,
   onNotify,
   onCountChange,
 }: TableBookingWorkspaceProps) {
+  const sceneAnchorRef = useRef<HTMLDivElement | null>(null);
   const [date, setDate] = useState<string>(() => getBangkokDateStr(0));
   const [time, setTime] = useState<string>("");
   const [zone, setZone] = useState<string>("all");
@@ -138,6 +143,8 @@ export function TableBookingWorkspace({
   const [busy, setBusy] = useState<string | null>(null);
   const [searchText, setSearchText] = useState<string>("");
   const [statusFilter, setStatusFilter] = useState<"all" | TableBooking["status"]>("all");
+  const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
+  const [show3D, setShow3D] = useState<boolean>(true);
 
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -407,6 +414,15 @@ export function TableBookingWorkspace({
             )}
             <button
               type="button"
+              onClick={() => setShow3D((v) => !v)}
+              className={`cc-btn h-8 px-3 text-xs ${show3D ? "cc-btn--tone tone-live" : ""}`}
+              title="เปิด/ปิด แบบจำลองร้าน 3 มิติ"
+            >
+              <Box className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{show3D ? "ซ่อน 3D" : "แสดง 3D"}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void fetchOverview()}
               className="cc-btn h-8 px-3 text-xs"
               title="รีเฟรชข้อมูลโต๊ะ"
@@ -537,6 +553,22 @@ export function TableBookingWorkspace({
         </div>
       </div>
 
+      {/* Interactive 3D Restaurant Monitor */}
+      {show3D && (
+        <div ref={sceneAnchorRef}>
+          <Restaurant3DScene
+            tables={tables}
+            theme={theme}
+            readOnly={readOnly}
+            selectedTableId={selectedTableId}
+            onSelectTable={setSelectedTableId}
+            onBookTable={openBookModal}
+            onPatchStatus={patchStatus}
+            busyId={busy}
+          />
+        </div>
+      )}
+
       {/* Main 2-column Workspace */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left: Visual Floor Plan */}
@@ -649,53 +681,69 @@ export function TableBookingWorkspace({
                             )}
                           </div>
 
-                          {/* Card Actions (Admin Only) */}
-                          {!readOnly && (
-                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                              {t.status === "available" ? (
-                                <button
-                                  type="button"
-                                  onClick={() => openBookModal(t.id)}
-                                  className="cc-btn cc-btn--tone tone-in h-8 px-3 text-xs"
-                                >
-                                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                                  <span>จองโต๊ะนี้</span>
-                                </button>
-                              ) : bk ? (
-                                <>
-                                  {bk.status === "confirmed" && (
+                          {/* Card Actions */}
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            {show3D && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedTableId(t.id);
+                                  sceneAnchorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                                }}
+                                className={`cc-btn h-8 px-2.5 text-xs ${selectedTableId === t.id ? "cc-btn--tone tone-live" : ""}`}
+                                title="เลื่อนกล้อง 3D ไปส่องโต๊ะนี้"
+                              >
+                                <Box className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>ดูใน 3D</span>
+                              </button>
+                            )}
+                            {!readOnly && (
+                              <>
+                                {t.status === "available" ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openBookModal(t.id)}
+                                    className="cc-btn cc-btn--tone tone-in h-8 px-3 text-xs"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>จองโต๊ะนี้</span>
+                                  </button>
+                                ) : bk ? (
+                                  <>
+                                    {bk.status === "confirmed" && (
+                                      <button
+                                        type="button"
+                                        disabled={busy === bk.id}
+                                        onClick={() => void patchStatus(bk.id, "seated", "เช็กอิน")}
+                                        className="cc-btn cc-btn--tone tone-ai h-8 px-2.5 text-xs"
+                                      >
+                                        <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                                        <span>เช็กอิน</span>
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       disabled={busy === bk.id}
-                                      onClick={() => void patchStatus(bk.id, "seated", "เช็กอิน")}
-                                      className="cc-btn cc-btn--tone tone-ai h-8 px-2.5 text-xs"
+                                      onClick={() => void patchStatus(bk.id, "completed", "เช็กบิลปล่อยว่าง")}
+                                      className="cc-btn cc-btn--tone tone-in h-8 px-2.5 text-xs"
                                     >
-                                      <UserCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                                      <span>เช็กอิน</span>
+                                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>เช็กบิล (ว่าง)</span>
                                     </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    disabled={busy === bk.id}
-                                    onClick={() => void patchStatus(bk.id, "completed", "เช็กบิลปล่อยว่าง")}
-                                    className="cc-btn cc-btn--tone tone-in h-8 px-2.5 text-xs"
-                                  >
-                                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                                    <span>เช็กบิล (ว่าง)</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={busy === bk.id}
-                                    onClick={() => void patchStatus(bk.id, "cancelled", "ยกเลิกจอง")}
-                                    className="cc-btn tone-danger h-8 px-2.5 text-xs"
-                                  >
-                                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                                    <span>ยกเลิก</span>
-                                  </button>
-                                </>
-                              ) : null}
-                            </div>
-                          )}
+                                    <button
+                                      type="button"
+                                      disabled={busy === bk.id}
+                                      onClick={() => void patchStatus(bk.id, "cancelled", "ยกเลิกจอง")}
+                                      className="cc-btn tone-danger h-8 px-2.5 text-xs"
+                                    >
+                                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>ยกเลิก</span>
+                                    </button>
+                                  </>
+                                ) : null}
+                              </>
+                            )}
+                          </div>
                         </article>
                       );
                     })}

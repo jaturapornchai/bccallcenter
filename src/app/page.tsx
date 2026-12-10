@@ -1027,6 +1027,7 @@ export default function ConsolePage() {
           />
         ) : activeView === "tables" ? (
           <TableBookingWorkspace
+            theme={theme}
             readOnly={isReadOnly}
             syncVersion={syncVersion}
             onNotify={(m) => setToast(m)}
