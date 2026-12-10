@@ -2295,7 +2295,7 @@ def save_session(sid, history):
 
 # one kept-alive connection: a fresh TLS handshake each call cost ~0.16 s before the first word (measured
 # 2026-11-04, 12 s between calls); httpx drops idle ones after 5 s by default, turns come every 10-20 s
-DEEPSEEK = httpx.Client(limits=httpx.Limits(keepalive_expiry=60))
+DEEPSEEK = httpx.Client(limits=httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=120))
 
 
 # DeepSeek V4 sometimes writes a tool call as its own markup in the text instead of tool_calls (a known leak,
@@ -2322,11 +2322,13 @@ def dsml_calls(markup):
     return calls
 
 
-def deepseek_tokens(messages, calls, tools, choice=None):
+def deepseek_tokens(messages, calls, tools, choice=None, max_tokens=None, model=None):
     """The boss on Ollama Cloud / DeepSeek (OpenAI-style SSE). A tool call arrives in pieces (id and name first,
     then bits of its JSON arguments), so calls are put together when the stream ends."""
-    body = {"model": C.DEEPSEEK_MODEL, "messages": messages, "stream": True, "temperature": C.LLM_TEMPERATURE,
-            "reasoning_effort": "none", **({"tools": tools} if tools else {}),  # disable reasoning: +seconds per turn
+    body = {"model": model or C.DEEPSEEK_MODEL, "messages": messages, "stream": True, "temperature": C.LLM_TEMPERATURE,
+            "reasoning_effort": "none",  # disable reasoning: +seconds per turn
+            **({"max_tokens": int(max_tokens)} if max_tokens and int(max_tokens) > 0 else {}),
+            **({"tools": tools} if tools else {}),
             **({"tool_choice": choice} if tools and choice else {})}  # "none", or a named tool
     parts, held, markup = {}, "", ""  # held: a tail that may be the start of DSML; markup: the DSML itself
     with DEEPSEEK.stream("POST", f"{C.DEEPSEEK_URL}/chat/completions", json=body, timeout=C.DEEPSEEK_TIMEOUT,
@@ -2367,12 +2369,12 @@ def deepseek_tokens(messages, calls, tools, choice=None):
         calls.append({"id": p["id"], "name": p["name"], "args": args if isinstance(args, dict) else {}})
 
 
-def llm_tokens(messages, calls, tools, choice=None):
+def llm_tokens(messages, calls, tools, choice=None, max_tokens=None, model=None):
     """The boss on DeepSeek. If it fails before saying anything (network, quota, key) the caller hears BRAIN_DOWN,
     never a guess; half an answer already out just ends the turn."""
     spoke = False
     try:
-        for tok in deepseek_tokens(messages, calls, tools, choice):
+        for tok in deepseek_tokens(messages, calls, tools, choice, max_tokens=max_tokens, model=model):
             spoke = spoke or bool(tok)
             yield tok
     except (httpx.HTTPError, ValueError, KeyError) as e:
@@ -3690,14 +3692,30 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         elif is_table_turn:
             if on_phone() and (wait := _pick_wait_filler(active_lang)):
                 yield bot_out(wait[0], wait[1], lead=0.05, filler=True)
+            _tbl_calls = []
+            _bare_cancel = bool(table_tools.TABLE_CANCEL_ASK.fullmatch(heard.strip()))
             if c_phone and "list_table_bookings" in tools and (
                 table_tools.TABLE_CANCEL_ASK.search(heard)
                 or "ที่จองไว้" in heard
                 or "คิว" in heard
+                or "เปลี่ยน" in heard
+                or "เลื่อน" in heard
             ):
-                _pref_list = (yield from dispatch([("list_table_bookings", {"phone": c_phone})], said, turn, tools))[0]
-                if _pref_list:
-                    now += f"\n(คิวจองโต๊ะปัจจุบันของเบอร์นี้ในระบบ: {_pref_list})"
+                _tbl_calls.append(("list_table_bookings", {"phone": c_phone}))
+            if not _bare_cancel and "check_table_availability" in tools:
+                _tbl_calls.append(("check_table_availability", table_tools.extract_quick_table_query(heard)))
+            if _tbl_calls:
+                _tbl_res = yield from dispatch(_tbl_calls, said, turn, tools)
+                for (_tn, _), _tv in zip(_tbl_calls, _tbl_res):
+                    if not _tv:
+                        continue
+                    if _tn == "list_table_bookings":
+                        now += f"\n(คิวจองโต๊ะปัจจุบันของเบอร์นี้ในระบบ: {_tv})"
+                    elif _tn == "check_table_availability":
+                        now += (
+                            f"\n(สถานะโต๊ะว่างล่าสุดจากระบบจริงตอนนี้: {_tv} "
+                            "— ใช้ข้อมูลจุดเด่นและที่นั่งนี้ตอบแนะนำและชวนจองได้ทันทีโดยไม่ต้องเรียก check_table_availability ซ้ำ เว้นแต่ลูกค้าเปลี่ยนวัน/เวลา/จำนวนท่านใหม่)"
+                        )
         elif heard and on_phone() and _is_non_search_phone_turn(heard, detected_name, history, name_corrected=name_corrected, current_name=c_name):
             pass  # name intro/repeat, bare ack, caller-meta question, closing, or pure callback confirm/request: 0ms wait filler / 0 MCP call
         elif heard and not on_phone() and not stay_topic and (wording := search_words(history, heard))[1] and not was:  # off the topic, maybe misheard: ask, search nothing
@@ -3921,12 +3939,31 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                     "ถ้ายังไม่เจอและเป็นความรู้ทั่วไปที่ไม่ใช่เรื่อง BC ให้ถาม general_knowledge ถ้าเป็นเรื่อง BC จึงบอกสั้นๆ ว่ายังไม่มีข้อมูล "
                     "แล้วถามว่าหมายถึงเรื่องไหน ถ้าขอตัวอย่างหรือให้คิดเลข ให้ตั้งตัวเลขสมมติตามสูตรในผลค้นแล้วคิดด้วย calc ห้ามตอบจากความจำ "
                     + sample_hint)
+        phone_mode_turn = on_phone()
+        eff_history = history[-(C.PHONE_HISTORY_TURNS * 2):] if phone_mode_turn else history
         bp_aud = "user" if public else ("dev" if SQL_ASK.search(f"{heard} {now}") else "user")
-        bootstrap_pack = load_bootstrap_pack(bp_aud) if tools and any(n in tools for n in BRAIN_AUDIENCE_TOOLS) else ""
-        sys_msg = prompt + (C.PHONE_PROMPT if on_phone() else "") + (
-            f"\n\n# ข้อมูลอ้างอิงพื้นฐาน BC Brain ({bp_aud})\n{bootstrap_pack}" if bootstrap_pack else ""
-        )
-        messages = [{"role": "system", "content": sys_msg}, *history,
+        if is_table_turn:
+            # Slim ~90% prompt & 4-tool schema for faster restaurant responses
+            bootstrap_pack = ""
+            sys_msg = C.TABLE_SYSTEM_PROMPT
+            turn_specs = [s for s in specs if (s.get("function") or {}).get("name") in table_tools.TABLE_TOOL_NAMES]
+            turn_max_tokens = C.LLM_TABLE_MAX_TOKENS if phone_mode_turn else None
+            turn_model = C.TABLE_LLM_MODEL
+        else:
+            # Skip redundant 16.5K bootstrap pack on phone turns once quick_answer already retrieved the matching note (~55% smaller input)
+            need_bp = (not phone_mode_turn) or (not read and not FAST_CHAT.match(heard.strip()))
+            bootstrap_pack = load_bootstrap_pack(bp_aud) if (need_bp and tools and any(n in tools for n in BRAIN_AUDIENCE_TOOLS)) else ""
+            sys_msg = prompt + (C.PHONE_PROMPT if phone_mode_turn else "") + (
+                f"\n\n# ข้อมูลอ้างอิงพื้นฐาน BC Brain ({bp_aud})\n{bootstrap_pack}" if bootstrap_pack else ""
+            )
+            if phone_mode_turn and read and not re.search(r"โทรกลับ|ฝากเบอร์|ฝากเรื่อง|พนักงาน|เจ้าหน้าที่|จองโต๊ะ|โต๊ะ", heard):
+                _light_tools = {"leave_message", "lookup_menu", "calc", "batch_read"}
+                turn_specs = [s for s in specs if (s.get("function") or {}).get("name") in _light_tools] or specs
+            else:
+                turn_specs = specs
+            turn_max_tokens = C.LLM_PHONE_MAX_TOKENS if phone_mode_turn else None
+            turn_model = C.DEEPSEEK_MODEL
+        messages = [{"role": "system", "content": sys_msg}, *eff_history,
                     {"role": "user", "content": now.strip()}]
         known = grounding.numbers(" ".join(m["content"] for m in messages[1:]))  # every number a source gave this turn
         if cid and (meta_p := (CALL_CALLER_META.get(cid) or {}).get("phone")):
@@ -3939,16 +3976,21 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             said.append(ask)
             turn["voiced"] = True
             yield bot_out(ask, speak(ask), lead=0.18)
-        max_rounds = C.SIP_MAX_TOOL_ROUNDS if on_phone() else C.MAX_TOOL_ROUNDS
+        max_rounds = C.SIP_MAX_TOOL_ROUNDS if phone_mode_turn else C.MAX_TOOL_ROUNDS
         for rnd in range(0 if ask else max_rounds + 1):
             calls = []
             # what the judge may accept: this turn's question, prefetch and tool results, earlier turns, and what
             # load_workers said is true of this setup (Google not connected, the team); fixed within a round so
             # the judge's calls share DeepSeek's cached prefix
-            sources = "\n".join([setup_facts(prompt), OWN_WORDS, bootstrap_pack, *(m["content"] for m in messages[1:])])
+            sources = "\n".join([
+                setup_facts(prompt),
+                C.TABLE_SYSTEM_PROMPT if is_table_turn else "",
+                OWN_WORDS,
+                bootstrap_pack,
+                *(m["content"] for m in messages[1:]),
+            ])
             # force calc only when the turn asks for/needs math; on phone calls (no screen table), only force on explicit math sums (~1.5s faster)
-            prev_kb = any(m["role"] == "assistant" and C.SCREEN_MARK in m["content"] for m in history[-2:])
-            phone_mode_turn = on_phone()
+            prev_kb = any(m["role"] == "assistant" and C.SCREEN_MARK in m["content"] for m in eff_history[-2:])
             need_calc = (
                 bool(SUM_ASK.search(masked(heard)))
                 if phone_mode_turn
@@ -3957,10 +3999,17 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             )
             choice = {"type": "function", "function": {"name": "calc"}} if rnd == 0 and "calc" in tools and need_calc else None
             last = rnd == max_rounds  # the note rides on this call only, never kept in the history
-            tokens = llm_tokens(plain_turn(messages + [LAST_ROUND]) if last else messages, calls, None if last else specs, choice)
+            tokens = llm_tokens(
+                plain_turn(messages + [LAST_ROUND]) if last else messages,
+                calls,
+                None if last else turn_specs,
+                choice,
+                max_tokens=turn_max_tokens,
+                model=turn_model,
+            )
             said_before, mark = len(said), time.perf_counter()  # mark: where each phrase's own time starts
             words, shown, side = beside(tokens, screen, known, sources, turn, stop)
-            for chunk in chunk_sentences(words, min_chars=24 if phone_mode_turn else 20, max_chars=150 if phone_mode_turn else 140):
+            for chunk in chunk_sentences(words, min_chars=18 if phone_mode_turn else 20, max_chars=150 if phone_mode_turn else 140):
                 if C.SILENT_MARK in chunk:  # the words were for someone else in the room: no answer at all
                     log.info("not said to the secretary: no answer")
                     turn["silent"] = True

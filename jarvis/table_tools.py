@@ -202,6 +202,80 @@ def _normalize_table_id(raw: str = "") -> str:
     return s.replace("โต๊ะ", "").strip()
 
 
+TABLE_TOOL_NAMES = frozenset({
+    "check_table_availability",
+    "book_table",
+    "list_table_bookings",
+    "cancel_table_booking",
+})
+
+_WORD_TABLE_NUM = {
+    "หนึ่ง": 1, "1": 1, "สอง": 2, "2": 2, "สาม": 3, "3": 3, "สี่": 4, "4": 4,
+    "ห้า": 5, "5": 5, "หก": 6, "6": 6, "เจ็ด": 7, "7": 7, "แปด": 8, "8": 8,
+    "เก้า": 9, "9": 9, "สิบ": 10, "10": 10, "สิบเอ็ด": 11, "11": 11, "สิบสอง": 12, "12": 12,
+}
+
+
+def extract_quick_table_query(heard: str = "") -> dict[str, Any]:
+    """Extract date, time, party_size, zone, preference, and table_id in <0.5ms for zero-round-trip prefetch."""
+    s = re.sub(r"\s+", " ", str(heard or "").strip())
+    low = s.lower()
+
+    date = "วันนี้"
+    if any(w in low for w in ("พรุ่งนี้", "tomorrow", "ມື້ອື່ນ", "明天", "明日", "내일")):
+        date = "พรุ่งนี้"
+    elif any(w in low for w in ("มะรืน", "day after tomorrow", "ມື້ຮື", "后天")):
+        date = "มะรืน"
+    elif m_dt := re.search(r"(\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{4}-\d{1,2}-\d{1,2})", s):
+        date = m_dt.group(1)
+
+    time_str = ""
+    if m_tm := re.search(r"(?:\d{1,2}[:.]\d{2}|บ่าย\s*(?:\d{1,2}|[ก-๙]+)|(?:\d{1,2}|[ก-๙]+)\s*ทุ่ม(?:ครึ่ง)?|(?:\d{1,2}|[ก-๙]+)\s*โมง(?:เย็น)?(?:ครึ่ง)?|เที่ยง(?:คืน|ครึ่ง)?|\b\d{1,2}\s*(?:น\.|นาฬิกา|pm|am))", s, re.I):
+        time_str = parse_thai_time(m_tm.group(0))
+    elif any(w in low for w in ("เย็นนี้", "มื้อเย็น", "ตอนเย็น", "คืนนี้", "ค่ำนี้", "dinner", "evening", "tonight")):
+        time_str = "18:00"
+    elif any(w in low for w in ("กลางวัน", "มื้อเที่ยง", "lunch", "noon")):
+        time_str = "12:00"
+
+    party_size = 2
+    if m_ps := re.search(r"(\d{1,2})\s*(?:คน|ท่าน|ที่นั่ง|ที่\b|people|guests|persons?)", low):
+        party_size = _normalize_party_size(m_ps.group(1))
+    else:
+        for word, num in sorted(_WORD_TABLE_NUM.items(), key=lambda kv: -len(kv[0])):
+            if re.search(rf"{re.escape(word)}\s*(?:คน|ท่าน|ที่นั่ง)", s):
+                party_size = num
+                break
+
+    zone = _normalize_zone(s)
+
+    pref = ""
+    for kw in ("ติดหน้าต่าง", "ริมหน้าต่าง", "หน้าต่าง", "โซฟา", "วิวสวน", "ริมบ่อปลา", "บ่อปลา", "คาราโอเกะ", "ห้องส่วนตัว", "โรแมนติก", "สงบ", "อากาศดี", "เป็นส่วนตัว", "window", "garden", "sofa", "private", "karaoke"):
+        if kw in low:
+            pref = "วิวสวน" if kw in ("อากาศดี", "บ่อปลา") else ("ติดหน้าต่าง" if kw in ("ริมหน้าต่าง", "หน้าต่าง", "window") else kw)
+            break
+
+    table_id = ""
+    if m_id := re.search(r"([TV]\s*[-_ ]?\s*0?\d{1,2})", s, re.I):
+        table_id = _normalize_table_id(m_id.group(1))
+    elif m_vip := re.search(r"ห้อง\s*วี(?:ไอพี)?\s*(หนึ่ง|สอง|1|2)", s):
+        n = _WORD_TABLE_NUM.get(m_vip.group(1))
+        if n in (1, 2):
+            table_id = f"V{n:02d}"
+    elif m_tbl := re.search(r"โต๊ะ\s*(สิบ|เก้า|แปด|เจ็ด|หก|ห้า|สี่|สาม|สอง|หนึ่ง|\d{1,2})", s):
+        n = _WORD_TABLE_NUM.get(m_tbl.group(1))
+        if n and 1 <= n <= 10:
+            table_id = f"T{n:02d}"
+
+    return {
+        "date": date,
+        "time": time_str,
+        "party_size": party_size,
+        "table_id": table_id,
+        "zone": zone,
+        "preference": pref,
+    }
+
+
 def _http_get(path: str, params: dict[str, Any]) -> dict:
     qs = urlencode({k: v for k, v in params.items() if v not in ("", None)})
     with httpx.Client(timeout=5.0) as client:

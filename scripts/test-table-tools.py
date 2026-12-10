@@ -107,6 +107,23 @@ class TestTableTools(unittest.TestCase):
         self.assertNotIn("BK-", cancel_txt)
         self.assertNotIn("รหัส", cancel_txt)
 
+    def test_extract_quick_table_query(self) -> None:
+        q1 = table_tools.extract_quick_table_query("มีโต๊ะติดหน้าต่างสำหรับ 4 คนเย็นนี้ไหม")
+        self.assertEqual(q1["party_size"], 4)
+        self.assertEqual(q1["time"], "18:00")
+        self.assertEqual(q1["preference"], "ติดหน้าต่าง")
+
+        q2 = table_tools.extract_quick_table_query("จองห้อง VIP พรุ่งนี้ 1 ทุ่ม 8 ท่าน")
+        self.assertEqual(q2["date"], "พรุ่งนี้")
+        self.assertEqual(q2["time"], "19:00")
+        self.assertEqual(q2["party_size"], 8)
+        self.assertEqual(q2["zone"], "vip")
+
+        q3 = table_tools.extract_quick_table_query("เช็กโต๊ะ T03 เที่ยงครึ่ง 4 คน")
+        self.assertEqual(q3["table_id"], "T03")
+        self.assertEqual(q3["time"], "12:30")
+        self.assertEqual(q3["party_size"], 4)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
