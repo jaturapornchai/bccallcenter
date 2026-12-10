@@ -3696,10 +3696,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             _bare_cancel = bool(table_tools.TABLE_CANCEL_ASK.fullmatch(heard.strip()))
             if c_phone and "list_table_bookings" in tools and (
                 table_tools.TABLE_CANCEL_ASK.search(heard)
-                or "ที่จองไว้" in heard
-                or "คิว" in heard
-                or "เปลี่ยน" in heard
-                or "เลื่อน" in heard
+                or any(k in heard for k in ("ที่จอง", "ผมจอง", "ฉันจอง", "จองไว้", "กี่โต๊ะ", "สรุป", "คิว", "เปลี่ยน", "เลื่อน"))
             ):
                 _tbl_calls.append(("list_table_bookings", {"phone": c_phone}))
             if not _bare_cancel and "check_table_availability" in tools:

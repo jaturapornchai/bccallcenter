@@ -54,6 +54,7 @@ import { BrainWorkspace } from "@/components/BrainWorkspace";
 import { CallQaDrawer, formatScore, scoreTone, sentimentMeta } from "@/components/CallQaDrawer";
 import { CallbackAlertPanel, CallbackTicketList } from "@/components/CallbackAlertPanel";
 import { CrmWorkspace } from "@/components/CrmWorkspace";
+import { JeadInfoRequestPanel } from "@/components/JeadInfoRequestPanel";
 import { TableBookingWorkspace } from "@/components/TableBookingWorkspace";
 import { AudioBridge } from "@/lib/audio-bridge";
 import {
@@ -1061,6 +1062,11 @@ export default function ConsolePage() {
           />
         ) : (
           <>
+            <JeadInfoRequestPanel
+              readOnly={isReadOnly}
+              syncVersion={syncVersion}
+              onNotify={(m) => setToast(m)}
+            />
             {/* KPI telemetry */}
             <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
               <KpiTile tone="in" label="คู่สายว่าง" value={idleCount} suffix={`/ ${state.lines.length}`} meter={idleCount} icon={<Phone className="h-4 w-4" />} />

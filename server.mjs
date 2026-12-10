@@ -16,6 +16,8 @@ import {
 } from "./lib/auth.mjs";
 import { LocalBrainStore } from "./lib/brain-store.mjs";
 import { getRecordingPath } from "./lib/call-recorder.mjs";
+import { QualityReviewStore } from "./lib/quality-review-store.mjs";
+import { runQualityReviewCycle } from "./lib/quality-reviewer.mjs";
 import { SipEngine } from "./lib/sip-engine.mjs";
 import { TableBookingStore } from "./lib/table-booking-store.mjs";
 
@@ -33,6 +35,8 @@ const handle = app.getRequestHandler();
 
 const brainStore = new LocalBrainStore();
 const tableStore = new TableBookingStore();
+const qualityStore = new QualityReviewStore();
+const QUALITY_REVIEW_INTERVAL_MS = Math.max(60_000, Number(process.env.QUALITY_REVIEW_INTERVAL_MS || 5 * 60_000));
 
 const sip = new SipEngine({
   host: process.env.SIP_HOST || "",
@@ -137,6 +141,29 @@ app.prepare().then(async () => {
     if (adminMessage) {
       broadcastToOtherAdmins(senderWs, adminMessage, senderEmail);
     }
+  }
+
+  async function executeQualityReview(reason = "scheduled") {
+    const res = await runQualityReviewCycle({
+      callMemory: sip.memory,
+      brainStore,
+      qualityStore,
+      ollamaBaseUrl: process.env.OLLAMA_BASE_URL || "https://ollama.com",
+      ollamaModel: process.env.OLLAMA_MODEL || "deepseek-v4.1-flash",
+      ollamaApiKey: process.env.OLLAMA_API_KEY || "",
+      intervalMs: QUALITY_REVIEW_INTERVAL_MS,
+    });
+    if (!res?.skipped) {
+      if (res.analyzedCalls > 0 || res.newRequests > 0 || reason === "manual") {
+        broadcastDataSync(
+          "quality",
+          res.newRequests > 0
+            ? `ระบบตรวจสายทุก 5 นาที: พบ ${res.newRequests} เรื่องที่ต้องการข้อมูลจากลุงจืด`
+            : null
+        );
+      }
+    }
+    return res;
   }
 
   function broadcastTableEvent(alert) {
@@ -786,6 +813,95 @@ app.prepare().then(async () => {
       }
     }
 
+    if (urlPath === "/api/quality/overview" && req.method === "GET") {
+      const session = verifySessionFromCookieHeader(req.headers.cookie || "");
+      const overview = qualityStore.getOverview({
+        intervalMin: Math.round(QUALITY_REVIEW_INTERVAL_MS / 60_000),
+      });
+      if (session?.isAdmin) {
+        return sendJson(res, 200, overview);
+      }
+      const curState = sip.publicState();
+      const sanitizeCtx = { publicTrunkNumber: curState.trunk?.user || "", ...collectSecretTerms(curState) };
+      return sendJson(res, 200, qualityStore.sanitizeOverviewForViewer(overview, sanitizeCtx));
+    }
+
+    if (urlPath === "/api/quality/run-now" && req.method === "POST") {
+      const session = verifySessionFromCookieHeader(req.headers.cookie || "");
+      if (!session?.isAdmin) {
+        return sendJson(res, 403, { ok: false, error: "สงวนสิทธิ์สั่งตรวจคุณภาพสายเฉพาะผู้ดูแลระบบ" });
+      }
+      const summary = await executeQualityReview("manual");
+      return sendJson(res, 200, {
+        ok: true,
+        summary,
+        overview: qualityStore.getOverview({ intervalMin: Math.round(QUALITY_REVIEW_INTERVAL_MS / 60_000) }),
+      });
+    }
+
+    if (urlPath === "/api/quality/requests/answer" && req.method === "POST") {
+      const session = verifySessionFromCookieHeader(req.headers.cookie || "");
+      if (!session?.isAdmin) {
+        return sendJson(res, 403, { ok: false, error: "สงวนสิทธิ์การตอบข้อมูลสอน AI เฉพาะผู้ดูแลระบบ" });
+      }
+      try {
+        const body = await readJsonBody(req, 65536);
+        const reqId = String(body.id || "").trim();
+        const ans = String(body.answer || "").trim();
+        const curOv = qualityStore.getOverview();
+        const target = (curOv.requests || []).find((r) => r.id === reqId);
+        if (!target) {
+          return sendJson(res, 404, { ok: false, error: "ไม่พบรายการคำขอข้อมูลที่ระบุ" });
+        }
+        if (ans.length < 2) {
+          return sendJson(res, 400, { ok: false, error: "กรุณาระบุข้อมูลหรือคำตอบอย่างน้อย 2 ตัวอักษร" });
+        }
+        const qText = String(target.question || target.title || "").trim();
+        const promoted = brainStore.promoteTaughtEntry({ question: qText, answer: ans });
+        if (promoted?.ok && qText) {
+          brainStore.clearMissEntry(qText);
+        }
+        // Best-effort teach into running J.A.R.V.I.S QA cache
+        try {
+          await fetch(`${sip.jarvisUrl}/teach`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ question: qText, answer: ans }),
+            signal: AbortSignal.timeout(4000),
+          });
+        } catch {}
+        const result = qualityStore.answerRequest(reqId, {
+          answerText: ans,
+          answeredBy: session.name || session.email || "ลุงจืด",
+          promotedSlug: promoted?.slug || "",
+        });
+        if (result.ok) {
+          broadcastDataSync("quality", `${getActorLabel(session.name)}ตอบข้อมูลสอน AI เรื่อง "${target.title.slice(0, 40)}" แล้ว`, null, session.email);
+          broadcastDataSync("analytics", null, null, session.email);
+        }
+        return sendJson(res, result.status || (result.ok ? 200 : 400), { ...result, promoted });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    if (urlPath === "/api/quality/requests/dismiss" && req.method === "POST") {
+      const session = verifySessionFromCookieHeader(req.headers.cookie || "");
+      if (!session?.isAdmin) {
+        return sendJson(res, 403, { ok: false, error: "สงวนสิทธิ์การปิดคำขอข้อมูลเฉพาะผู้ดูแลระบบ" });
+      }
+      try {
+        const body = await readJsonBody(req);
+        const result = qualityStore.dismissRequest(body.id || "", session.name || session.email || "ผู้ดูแล");
+        if (result.ok) {
+          broadcastDataSync("quality", `${getActorLabel(session.name)}ปิดรายการคำขอข้อมูลแล้ว`, null, session.email);
+        }
+        return sendJson(res, result.status || (result.ok ? 200 : 400), result);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
     if (urlPath === "/api/tables/layout" && req.method === "POST") {
       const session = verifySessionFromCookieHeader(req.headers.cookie || "");
       if (!session?.isAdmin) {
@@ -1079,4 +1195,8 @@ app.prepare().then(async () => {
   server.listen(port, hostname, () => {
     console.log(`> BC Call Center ready on http://localhost:${port}`);
   });
+
+  // Autonomous 5-minute call quality & knowledge-gap reviewer
+  setTimeout(() => void executeQualityReview("startup"), 20_000);
+  setInterval(() => void executeQualityReview("interval_5m"), QUALITY_REVIEW_INTERVAL_MS);
 });
