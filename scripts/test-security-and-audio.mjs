@@ -247,12 +247,6 @@ try {
   assert.ok(serverSrc.includes("/api/internal/idle") && serverSrc.includes("isDirectLoopback"), "server.mjs must restrict /api/internal/idle to loopback");
   const reregIdx = serverSrc.indexOf("/api/internal/sip-reregister");
   assert.ok(reregIdx !== -1 && serverSrc.slice(reregIdx, reregIdx + 250).includes("isDirectLoopback"), "server.mjs must restrict /api/internal/sip-reregister to loopback");
-  for (const tblEp of ["/api/internal/tables/availability", "/api/internal/tables/by-phone", "/api/internal/tables/book", "/api/internal/tables/cancel"]) {
-    const idx = serverSrc.indexOf(tblEp);
-    assert.ok(idx !== -1 && serverSrc.slice(idx, idx + 250).includes("isDirectLoopback"), `server.mjs must restrict ${tblEp} to loopback`);
-  }
-  const ackIdx = serverSrc.indexOf("/api/tables/alerts/ack");
-  assert.ok(ackIdx !== -1 && serverSrc.slice(ackIdx, ackIdx + 250).includes("!session?.isAdmin"), "server.mjs must require admin session for /api/tables/alerts/ack");
   for (const qEp of ["/api/quality/run-now", "/api/quality/requests/answer", "/api/quality/requests/dismiss"]) {
     const qIdx = serverSrc.indexOf(qEp);
     assert.ok(qIdx !== -1 && serverSrc.slice(qIdx, qIdx + 250).includes("!session?.isAdmin"), `server.mjs must require admin session for ${qEp}`);

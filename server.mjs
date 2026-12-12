@@ -19,7 +19,6 @@ import { getRecordingPath } from "./lib/call-recorder.mjs";
 import { QualityReviewStore } from "./lib/quality-review-store.mjs";
 import { runQualityReviewCycle } from "./lib/quality-reviewer.mjs";
 import { SipEngine } from "./lib/sip-engine.mjs";
-import { TableBookingStore } from "./lib/table-booking-store.mjs";
 
 const envPath = path.resolve(process.cwd(), ".env.local");
 if (fs.existsSync(envPath) && typeof process.loadEnvFile === "function") {
@@ -34,7 +33,6 @@ const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
 
 const brainStore = new LocalBrainStore();
-const tableStore = new TableBookingStore();
 const qualityStore = new QualityReviewStore();
 const QUALITY_REVIEW_INTERVAL_MS = Math.max(60_000, Number(process.env.QUALITY_REVIEW_INTERVAL_MS || 5 * 60_000));
 
@@ -166,21 +164,6 @@ app.prepare().then(async () => {
     return res;
   }
 
-  function broadcastTableEvent(alert) {
-    if (!alert) return;
-    const adminPayload = JSON.stringify({ type: "table_event", alert, ts: Date.now() });
-    const viewerPayload = JSON.stringify({
-      type: "table_event",
-      alert: tableStore.sanitizeAlertForViewer(alert),
-      ts: Date.now(),
-    });
-    for (const client of wss.clients) {
-      if (client.readyState === 1) {
-        client.send(client.isAdmin ? adminPayload : viewerPayload);
-      }
-    }
-  }
-
   const server = http.createServer(async (req, res) => {
     if (req.headers["next-action"]) {
       return sendJson(res, 404, { ok: false, error: "Not Found" });
@@ -221,89 +204,6 @@ app.prepare().then(async () => {
           ok: false,
           error: err?.message || "reregister failed",
         });
-      }
-    }
-
-    // --- Internal Loopback-Only Restaurant Table Booking API (called by J.A.R.V.I.S) ---
-    if (urlPath === "/api/internal/tables/availability" && req.method === "GET") {
-      if (!isDirectLoopback(req)) {
-        return sendJson(res, 403, { ok: false, error: "Forbidden" });
-      }
-      const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
-      const result = tableStore.checkAvailability({
-        date: reqUrl.searchParams.get("date") || "",
-        time: reqUrl.searchParams.get("time") || "",
-        durationMin: Number(reqUrl.searchParams.get("durationMin") || 120),
-        partySize: Number(reqUrl.searchParams.get("party_size") || reqUrl.searchParams.get("partySize") || 2),
-        tableId: reqUrl.searchParams.get("table_id") || reqUrl.searchParams.get("tableId") || "",
-        zone: reqUrl.searchParams.get("zone") || "",
-        preference: reqUrl.searchParams.get("preference") || "",
-      });
-      return sendJson(res, result.status || (result.ok ? 200 : 400), result);
-    }
-
-    if (urlPath === "/api/internal/tables/by-phone" && req.method === "GET") {
-      if (!isDirectLoopback(req)) {
-        return sendJson(res, 403, { ok: false, error: "Forbidden" });
-      }
-      const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
-      const phone = reqUrl.searchParams.get("phone") || "";
-      const activeOnly = reqUrl.searchParams.get("activeOnly") !== "false";
-      const bookings = tableStore.listBookingsByPhone(phone, { activeOnly });
-      return sendJson(res, 200, { ok: true, bookings });
-    }
-
-    if (urlPath === "/api/internal/tables/book" && req.method === "POST") {
-      if (!isDirectLoopback(req)) {
-        return sendJson(res, 403, { ok: false, error: "Forbidden" });
-      }
-      try {
-        const body = await readJsonBody(req);
-        const result = tableStore.createBooking({
-          tableId: body.table_id || body.tableId || "",
-          customerName: body.customer_name || body.customerName || "",
-          phone: body.phone || "",
-          date: body.date || "",
-          time: body.time || "",
-          durationMin: Number(body.durationMin || 120),
-          partySize: Number(body.party_size || body.partySize || 2),
-          zone: body.zone || "",
-          preference: body.preference || "",
-          note: body.note || "",
-          source: "ai_phone",
-        });
-        if (result.ok) {
-          broadcastTableEvent(result.alert);
-          broadcastDataSync(
-            "tables",
-            `J.A.R.V.I.S รับสายจองโต๊ะ ${result.booking.tableId} (${result.booking.startTime})`
-          );
-        }
-        return sendJson(res, result.status || (result.ok ? 200 : 400), result);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
-      }
-    }
-
-    if (urlPath === "/api/internal/tables/cancel" && req.method === "POST") {
-      if (!isDirectLoopback(req)) {
-        return sendJson(res, 403, { ok: false, error: "Forbidden" });
-      }
-      try {
-        const body = await readJsonBody(req);
-        const result = tableStore.cancelBooking({
-          bookingId: body.booking_id || body.bookingId || "",
-          phone: body.phone || "",
-          date: body.date || "",
-          tableId: body.table_id || body.tableId || "",
-        });
-        if (result.ok) {
-          broadcastTableEvent(result.alert);
-          broadcastDataSync("tables", `J.A.R.V.I.S ยกเลิกจองโต๊ะ ${result.booking.tableId}`);
-        }
-        return sendJson(res, result.status || (result.ok ? 200 : 400), result);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
       }
     }
 
@@ -695,124 +595,6 @@ app.prepare().then(async () => {
       }
     }
 
-    // --- Restaurant Table Booking & Live Monitor API ---
-    if (urlPath === "/api/tables/overview" && req.method === "GET") {
-      const session = verifySessionFromCookieHeader(req.headers.cookie || "");
-      const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
-      const overview = tableStore.getOverview({
-        date: reqUrl.searchParams.get("date") || "",
-        time: reqUrl.searchParams.get("time") || "",
-        durationMin: Number(reqUrl.searchParams.get("durationMin") || 120),
-        zone: reqUrl.searchParams.get("zone") || "",
-        partySize: Number(reqUrl.searchParams.get("partySize") || 0),
-      });
-      if (session?.isAdmin) {
-        return sendJson(res, 200, overview);
-      }
-      const curState = sip.publicState();
-      const sanitizeCtx = { publicTrunkNumber: curState.trunk?.user || "", ...collectSecretTerms(curState) };
-      return sendJson(res, 200, tableStore.sanitizeOverviewForViewer(overview, sanitizeCtx));
-    }
-
-    if (urlPath === "/api/tables/bookings" && req.method === "POST") {
-      const session = verifySessionFromCookieHeader(req.headers.cookie || "");
-      if (!session?.isAdmin) {
-        return sendJson(res, 403, { ok: false, error: "สงวนสิทธิ์การจองโต๊ะผ่านหน้าจอเฉพาะผู้ดูแลระบบ" });
-      }
-      try {
-        const body = await readJsonBody(req);
-        const result = tableStore.createBooking({ ...body, source: "manual" });
-        if (result.ok) {
-          broadcastTableEvent(result.alert);
-          broadcastDataSync(
-            "tables",
-            `${getActorLabel(session.name)}จองโต๊ะ ${result.booking.tableId} (${result.booking.startTime})`,
-            null,
-            session.email
-          );
-        }
-        return sendJson(res, result.status || (result.ok ? 200 : 400), result);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
-      }
-    }
-
-    if (urlPath.startsWith("/api/tables/bookings/") && (req.method === "PATCH" || req.method === "DELETE")) {
-      const session = verifySessionFromCookieHeader(req.headers.cookie || "");
-      if (!session?.isAdmin) {
-        return sendJson(res, 403, { ok: false, error: "สงวนสิทธิ์การแก้ไขรายการจองเฉพาะผู้ดูแลระบบ" });
-      }
-      let bookingId = "";
-      try {
-        bookingId = decodeURIComponent(urlPath.slice("/api/tables/bookings/".length));
-      } catch {
-        return sendJson(res, 400, { ok: false, error: "รหัสการจองไม่ถูกต้อง" });
-      }
-      try {
-        const result =
-          req.method === "DELETE"
-            ? tableStore.cancelBooking({ bookingId })
-            : tableStore.updateBooking(bookingId, await readJsonBody(req));
-        if (result.ok) {
-          broadcastTableEvent(result.alert);
-          broadcastDataSync(
-            "tables",
-            `${getActorLabel(session.name)}อัปเดตโต๊ะ ${result.booking.tableId} (${result.booking.status})`,
-            null,
-            session.email
-          );
-        }
-        return sendJson(res, result.status || (result.ok ? 200 : 400), result);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
-      }
-    }
-
-    if (urlPath === "/api/tables/demo" && req.method === "POST") {
-      const session = verifySessionFromCookieHeader(req.headers.cookie || "");
-      if (!session?.isAdmin) {
-        return sendJson(res, 403, { ok: false, error: "สงวนสิทธิ์การจัดการข้อมูล Demo เฉพาะผู้ดูแลระบบ" });
-      }
-      try {
-        const body = await readJsonBody(req);
-        const result =
-          body.action === "clear"
-            ? tableStore.clearBookings(body.date || "")
-            : tableStore.seedDemoBookings(body.date || "");
-        if (result.ok) {
-          broadcastDataSync(
-            "tables",
-            `${getActorLabel(session.name)}${body.action === "clear" ? "ล้างคิวจองวันนี้" : "เพิ่มข้อมูล Demo จองโต๊ะแล้ว"}`,
-            null,
-            session.email
-          );
-        }
-        return sendJson(res, 200, result);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
-      }
-    }
-
-    if (urlPath === "/api/tables/alerts/ack" && req.method === "POST") {
-      const session = verifySessionFromCookieHeader(req.headers.cookie || "");
-      if (!session?.isAdmin) {
-        return sendJson(res, 403, { ok: false, error: "สงวนสิทธิ์การกดรับทราบเฉพาะผู้ดูแลระบบ" });
-      }
-      try {
-        const body = await readJsonBody(req);
-        const actor = session.name || session.email || "ผู้ดูแล";
-        const result = body.all
-          ? tableStore.acknowledgeAllAlerts(actor)
-          : tableStore.acknowledgeAlert(body.id || "", actor);
-        if (result.ok) {
-          broadcastDataSync("tables", `${getActorLabel(session.name)}กดรับทราบแจ้งเตือนโต๊ะแล้ว`, null, session.email);
-        }
-        return sendJson(res, result.status || (result.ok ? 200 : 400), result);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
-      }
-    }
-
     if (urlPath === "/api/quality/overview" && req.method === "GET") {
       const session = verifySessionFromCookieHeader(req.headers.cookie || "");
       const overview = qualityStore.getOverview({
@@ -895,24 +677,6 @@ app.prepare().then(async () => {
         const result = qualityStore.dismissRequest(body.id || "", session.name || session.email || "ผู้ดูแล");
         if (result.ok) {
           broadcastDataSync("quality", `${getActorLabel(session.name)}ปิดรายการคำขอข้อมูลแล้ว`, null, session.email);
-        }
-        return sendJson(res, result.status || (result.ok ? 200 : 400), result);
-      } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
-      }
-    }
-
-    if (urlPath === "/api/tables/layout" && req.method === "POST") {
-      const session = verifySessionFromCookieHeader(req.headers.cookie || "");
-      if (!session?.isAdmin) {
-        return sendJson(res, 403, { ok: false, error: "สงวนสิทธิ์การตั้งค่าโต๊ะเฉพาะผู้ดูแลระบบ" });
-      }
-      try {
-        const body = await readJsonBody(req);
-        const result =
-          body.action === "delete" ? tableStore.deleteTable(body.id) : tableStore.upsertTable(body);
-        if (result.ok) {
-          broadcastDataSync("tables", `${getActorLabel(session.name)}อัปเดตผังโต๊ะอาหารแล้ว`, null, session.email);
         }
         return sendJson(res, result.status || (result.ok ? 200 : 400), result);
       } catch (err) {

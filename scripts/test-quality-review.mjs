@@ -17,11 +17,11 @@ try {
 
   // 1. Upsert & deduplication
   const r1 = store.upsertRequest({
-    title: "เวลาเปิด-ปิดร้านวันอาทิตย์",
-    question: "วันอาทิตย์ร้านเปิดกี่โมงถึงกี่โมง",
+    title: "รองรับการออกใบกำกับภาษี e-Tax Invoice หรือไม่",
+    question: "โปรแกรมออกใบกำกับภาษีอิเล็กทรอนิกส์ส่งสรรพากรได้ไหม",
     reason: "AI ตอบในสายว่ายังไม่มีข้อมูลยืนยัน",
-    neededInfo: "ขอเวลาเปิด-ปิดร้านวันหยุดสุดสัปดาห์จากลุงจืด",
-    category: "นโยบายร้าน",
+    neededInfo: "ขอรายละเอียดแพ็กเกจและการเชื่อมต่อ e-Tax Invoice จากลุงจืด",
+    category: "ข้อมูลโปรแกรม BC",
     priority: "medium",
     sessionId: "sess-1",
   });
@@ -29,8 +29,8 @@ try {
   assert.equal(r1.created, true);
 
   const r1Dup = store.upsertRequest({
-    title: "เวลาเปิด-ปิดร้านวันอาทิตย์",
-    question: "วันอาทิตย์ร้านเปิดกี่โมงถึงกี่โมง",
+    title: "รองรับการออกใบกำกับภาษี e-Tax Invoice หรือไม่",
+    question: "โปรแกรมออกใบกำกับภาษีอิเล็กทรอนิกส์ส่งสรรพากรได้ไหม",
     priority: "high",
     sessionId: "sess-2",
   });
@@ -70,8 +70,8 @@ try {
       analysisStatus: "done",
       analysis: { aiQualityScore: 9, resolved: true, needsHumanFollowUp: false },
       messages: [
-        { role: "caller", text: "สอบถามเรื่องจองโต๊ะ 4 ท่านครับ" },
-        { role: "ai", text: "จองโต๊ะ T03 ริมหน้าต่าง 4 ท่านเรียบร้อยครับ" },
+        { role: "caller", text: "สอบถามเมนูบันทึกขายสดครับ" },
+        { role: "ai", text: "ใช้เมนู 2011 ขายสดได้ทันทีครับ" },
       ],
     }).action,
     "clean_qa_skip"
@@ -91,17 +91,17 @@ try {
         aiQualityScore: 5,
         resolved: false,
         missingInfo: {
-          title: "เมนูเจตามเทศกาล",
-          question: "มีเมนูเจบริการไหมครับ",
-          reason: "AI ยังไม่มีข้อมูลเมนูเจจากร้าน",
-          neededInfo: "ขอรายการอาหารเจและราคา",
-          category: "จองโต๊ะ/ร้านอาหาร",
+          title: "เชื่อมต่อ API ขนส่งอัตโนมัติ",
+          question: "เชื่อม Flash Express อัตโนมัติได้ไหมครับ",
+          reason: "AI ยังไม่มีข้อมูลการเชื่อมต่อขนส่ง",
+          neededInfo: "ขอรายละเอียดการเชื่อมขนส่งและแพ็กเกจ",
+          category: "ข้อมูลโปรแกรม BC",
           priority: "high",
         },
       },
       messages: [
-        { role: "caller", text: "มีเมนูเจบริการไหมครับ" },
-        { role: "ai", text: "ขออภัยยังไม่มีข้อมูลเมนูเจครับ" },
+        { role: "caller", text: "เชื่อม Flash Express อัตโนมัติได้ไหมครับ" },
+        { role: "ai", text: "ขออภัยยังไม่มีข้อมูลยืนยันครับ" },
       ],
     },
     {
@@ -112,8 +112,8 @@ try {
       analysisStatus: "done",
       analysis: { aiQualityScore: 9, resolved: true, missingInfo: null },
       messages: [
-        { role: "caller", text: "จองโต๊ะริมน้ำ 2 ท่านครับ" },
-        { role: "ai", text: "จองโต๊ะ T07 ริมสวนน้ำให้แล้วครับ" },
+        { role: "caller", text: "วิธีคิดต้นทุนแบบ FIFO ดูที่เมนูไหนครับ" },
+        { role: "ai", text: "ตั้งค่าและตรวจสอบได้ในเมนูระบบสินค้า 3011 ครับ" },
       ],
     },
     {
@@ -134,8 +134,8 @@ try {
       analysisStatus: "done",
       analysis: { aiQualityScore: 9, resolved: true, needsHumanFollowUp: false },
       messages: [
-        { role: "caller", text: "ร้านมีที่จอดรถกี่คันครับ" },
-        { role: "ai", text: "มีที่จอดรถกว้างขวางหน้าร้านให้บริการครับ" },
+        { role: "caller", text: "ออกใบเสร็จรับเงินหลายรูปแบบได้ไหมครับ" },
+        { role: "ai", text: "รองรับการปรับแบบฟอร์มใบเสร็จหลายรูปแบบในระบบครับ" },
       ],
     },
     {
@@ -196,8 +196,8 @@ try {
       endedAt: nowIso,
       durationSec: 28,
       messages: [
-        { role: "caller", text: "อยากสอบถามห้อง VIP มีคาราโอเกะไหมครับ" },
-        { role: "ai", text: "ห้อง VIP มีความเป็นส่วนตัวเหมาะกับงานเลี้ยงครับ" },
+        { role: "caller", text: "ระบบแยกหลายสาขาได้ไหมครับ" },
+        { role: "ai", text: "รองรับการแยกสาขาและรวมงบในระบบ BC Ai Account ครับ" },
       ],
     },
   ];
@@ -229,7 +229,7 @@ try {
                     q: "เปิดใบกำกับภาษีเต็มรูปแบบออนไลน์ได้ไหม",
                     reason: "AI ตอบว่ายังไม่แน่ใจนโยบาย",
                     needInfo: "ขอนโยบายและช่องทางออก e-Tax / ใบกำกับภาษีเต็มรูปจากลุงจืด",
-                    cat: "นโยบายร้าน",
+                    cat: "ข้อมูลโปรแกรม BC",
                     pri: "high",
                   },
                   { id: "sess-batch-2", need: false },

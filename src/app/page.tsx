@@ -31,7 +31,6 @@ import {
   TriangleAlert,
   UserCheck,
   Users,
-  UtensilsCrossed,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -55,15 +54,12 @@ import { CallQaDrawer, formatScore, scoreTone, sentimentMeta } from "@/component
 import { CallbackAlertPanel, CallbackTicketList } from "@/components/CallbackAlertPanel";
 import { CrmWorkspace } from "@/components/CrmWorkspace";
 import { JeadInfoRequestPanel } from "@/components/JeadInfoRequestPanel";
-import { TableBookingWorkspace } from "@/components/TableBookingWorkspace";
 import { AudioBridge } from "@/lib/audio-bridge";
 import {
   sendBrowserTicketNotification,
-  speakTableAlert,
   speakTicketAlert,
   stopTicketSpeech,
 } from "@/lib/voice-alert";
-import type { TableAlertEvent } from "@/lib/voice-alert";
 import { languageShortLabel } from "@/types/sip";
 import type { CallHistoryEntry, CallLogEntry, CallerRecord, ConsoleState, CrmState, CrmTicket, SipLine } from "@/types/sip";
 
@@ -108,12 +104,11 @@ const INITIAL_STATE: ConsoleState = {
 };
 
 type RightTab = "callbacks" | "qa" | "callers" | "history";
-type MainView = "console" | "crm" | "tables" | "analytics" | "brain";
+type MainView = "console" | "crm" | "analytics" | "brain";
 
 export default function ConsolePage() {
   const [theme, setTheme] = useState<"dark" | "light">("light");
   const [activeView, setActiveView] = useState<MainView>("console");
-  const [activeTableBookings, setActiveTableBookings] = useState<number>(0);
   const [crmFocusPhone, setCrmFocusPhone] = useState<string | null>(null);
   const [crmSubTab, setCrmSubTab] = useState<"customers" | "tickets">("customers");
   const [voiceAlertEnabled, setVoiceAlertEnabled] = useState(true);
@@ -140,7 +135,6 @@ export default function ConsolePage() {
   const [wsEpoch, setWsEpoch] = useState(0);
   const [wsLatencyMs, setWsLatencyMs] = useState<number | null>(null);
   const [syncVersion, setSyncVersion] = useState(0);
-  const [latestTableEvent, setLatestTableEvent] = useState<TableAlertEvent | null>(null);
   const [reregistering, setReregistering] = useState(false);
   const [meters, setMeters] = useState<Record<number, { in: number; out: number }>>({});
 
@@ -415,22 +409,6 @@ export default function ConsolePage() {
             setWsLatencyMs(Math.max(1, Date.now() - msg.ts));
           } else if (msg.type === "data_sync") {
             setSyncVersion((v) => v + 1);
-          } else if (msg.type === "table_event" && msg.alert) {
-            const tblEv = msg.alert as TableAlertEvent;
-            setLatestTableEvent(tblEv);
-            setSyncVersion((v) => v + 1);
-            const evText =
-              tblEv.kind === "booked"
-                ? `จองโต๊ะใหม่ ${tblEv.tableId} (${tblEv.startTime} น.)`
-                : tblEv.kind === "cancelled"
-                  ? `ยกเลิกจองโต๊ะ ${tblEv.tableId} — โต๊ะว่างแล้ว`
-                  : tblEv.kind === "seated"
-                    ? `โต๊ะ ${tblEv.tableId} เช็กอินกำลังทาน`
-                    : `อัปเดตโต๊ะ ${tblEv.tableId} (${tblEv.kind})`;
-            setToast(evText);
-            if (voiceAlertEnabledRef.current) {
-              speakTableAlert(tblEv, isReadOnlyRef.current, () => setAudioBlocked(true));
-            }
           } else if (msg.type === "admin_action" && msg.message) {
             setToast(String(msg.message));
           } else if (msg.type === "callback_ticket" && msg.ticket) {
@@ -812,19 +790,6 @@ export default function ConsolePage() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveView("tables")}
-                className={`cc-btn h-7 px-3 text-xs ${activeView === "tables" ? "cc-btn--tone tone-in" : "border-transparent bg-transparent"}`}
-              >
-                <UtensilsCrossed className="h-3.5 w-3.5" />
-                <span>จองโต๊ะอาหาร</span>
-                {activeTableBookings > 0 && (
-                  <span className="cc-chip tone-in py-0 text-[10px] tabular-nums">
-                    {activeTableBookings}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
                 onClick={() => setActiveView("analytics")}
                 className={`cc-btn h-7 px-3 text-xs ${activeView === "analytics" ? "cc-btn--tone tone-in" : "border-transparent bg-transparent"}`}
               >
@@ -1048,17 +1013,6 @@ export default function ConsolePage() {
               }
             }}
             onOpenQaLog={(_phone, sessionId) => openQaLog(sessionId)}
-          />
-        ) : activeView === "tables" ? (
-          <TableBookingWorkspace
-            theme={theme}
-            readOnly={isReadOnly}
-            syncVersion={syncVersion}
-            latestEvent={latestTableEvent}
-            voiceAlertEnabled={voiceAlertEnabled}
-            onToggleVoiceAlert={toggleVoiceAlert}
-            onNotify={(m) => setToast(m)}
-            onCountChange={setActiveTableBookings}
           />
         ) : (
           <>
