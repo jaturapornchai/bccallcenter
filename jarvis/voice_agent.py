@@ -2894,8 +2894,8 @@ def words_ask(history, heard, alt_heard=None):
 
 
 _INCOMPLETE_TAIL_RE = re.compile(
-    r"(?:อยากจะรู้ว่า|อยากรู้ว่า|หมายถึงว่า|แต่ว่า|หรือว่า|ถ้าเกิด|พอดี|เพราะว่า|ถ้ามี|ถ้าเป็น|แล้วถ้า|"
-    r"ว่า|แล้ว|ที่|และ|กับ|ถ้า|คือ|แต่|หรือ|เป็น|จะ|ก็|แบบ|ซึ่ง|เรื่อง|ของ|ใน|จาก|เพื่อ)[\s.!?…]*$"
+    r"(?:อยากจะรู้ว่า|อยากรู้ว่า|หมายถึงว่า|แต่ว่า|หรือว่า|ถ้าเกิด|พอดี|เพราะว่า|ถ้ามี|ถ้าเป็น|แล้วถ้า|ว่าอย่างเช่น|อย่างเช่น|"
+    r"ว่า|แล้ว|ที่|และ|กับ|ถ้า|คือ|แต่|หรือ|เป็น|จะ|ก็|แบบ|รูปแบบ|ซึ่ง|เรื่อง|ของ|ใน|จาก|เพื่อ|เนี่ย|น่ะ|เช่น|เอ่อ|อ่า)[\s.!?…]*$"
 )
 
 
@@ -2996,8 +2996,13 @@ def _extract_recent_topic(history: list[dict], current_name: str = "") -> str:
                     rem_n = re.sub(r"[\s.,!?…]+", "", strip_re.sub(" ", c.replace(current_name, " ")))
                     if len(rem_n) < 4:
                         continue
-                # Skip short bare-name / ack utterances (e.g. "นครครับ", "ครับ อ่าง") that carry no product topic
-                if re.fullmatch(r"(?:คุณ|พี่|น้อง|ลุง)?[ก-๙]{2,14}\s*(?:ครับผม|นะครับ|นะคะ|ครับ|ค่ะ|คะ|ครั[พปฐ])[\s.,!?…]*", c):
+                # Skip short bare-name / ack utterances (e.g. "คุณน้อย", "คุณบอบบี้", "นครครับ") that carry no product topic
+                if re.fullmatch(r"(?:(?:คุณ|พี่|น้อง|ลุง)[ก-๙a-zA-Z]{2,14}|[ก-๙]{2,14}\s*(?:ครับผม|นะครับ|นะคะ|ครับ|ค่ะ|คะ|ครั[พปฐ]))(?:\s*(?:ครับผม|นะครับ|นะคะ|ครับ|ค่ะ|คะ|ครั[พปฐ]))?[\s.,!?…]*", c):
+                    prod_re = globals().get("_REAL_Q_OR_PRODUCT_RE")
+                    if prod_re is None or not prod_re.search(c):
+                        continue
+                # Skip very short incomplete fragments (e.g. "ในหน้าจอแบบ") so we anchor on the real preceding topic
+                if len(c) < 15 and _is_incomplete_thai_tail(c):
                     prod_re = globals().get("_REAL_Q_OR_PRODUCT_RE")
                     if prod_re is None or not prod_re.search(c):
                         continue
@@ -3175,10 +3180,11 @@ def _build_phone_fallback_queries(heard: str, alt_heard: list[str], history: lis
     short_topic_clarifier = bool(not topic_switched and len(base) <= 13 and _STANDALONE_TOPIC_RE.search(base))
     cont_re = globals().get("_CONTINUATION_HINT_RE")
     wants_continuity = (
-        len(base) <= 36
+        len(base) <= 44
         or bool(_FOLLOWUP_START_RE.match(base))
         or bool(_VAGUE_FOLLOWUP_RE.search(base))
         or bool(cont_re and cont_re.search(base))
+        or _is_incomplete_thai_tail(base)
     )
     if history and not topic_switched and wants_continuity:
         ctx_anchor = _extract_recent_topic(history)
@@ -3665,8 +3671,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                     else:
                         qs = _build_phone_fallback_queries(heard, alt_heard, history)
                 else:
-                    intent_hints = _expand_phone_intent_queries(heard)
-                    qs = list(dict.fromkeys([*intent_hints, heard]))[:2] if intent_hints else [heard]
+                    qs = _build_phone_fallback_queries(heard, [], history) or [heard]
             else:
                 wording = search_words(history, heard) if not stay_topic else (heard, None)
                 qs = [stay_topic] if stay_topic else swarm_queries(wording[0], heard, history)
