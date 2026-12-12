@@ -1,150 +1,154 @@
-# ระบบ BC Call Center + J.A.R.V.I.S + CRM (AI 5-Line Inbound Command Center)
+# ระบบ BC Call Center + J.A.R.V.I.S + CRM (AI 5-Line Inbound SIP Command Center)
 
-ศูนย์บัญชาการรับโทรศัพท์อัตโนมัติ **5 คู่สาย** (Inbound-Only) ที่รวม **Next.js 15 Command Center + Node.js SIP/RTP Engine + J.A.R.V.I.S Voice Agent (`./jarvis`) + ระบบ CRM 360° & บอร์ดติดตามเคส + ระบบสนทนาหลายภาษาอัตโนมัติ + Ollama Cloud DeepSeek QA** ไว้ในโปรเจกต์เดียว
+ศูนย์บัญชาการรับโทรศัพท์อัตโนมัติ **5 คู่สาย** (Inbound-Only) ที่ผสาน **Node.js SIP/RTP Telephony Engine (`server.mjs` + `werift`) + Next.js 15 Command Center + J.A.R.V.I.S Voice Agent (`./jarvis` / FastRTC) + Local AI Models (STT 3 หู / VAD / Embedding / Vector DB / Local TTS Fallback) + Embedded BC Brain (`bcbrain/vault/` + PostgreSQL 18 `pgvector`) + ระบบ CRM 360° + ระบบตรวจคุณภาพสายอัตโนมัติทุก 5 นาทีแบบประหยัด Token** ไว้ใน Monorepo เดียว
 
-![ระบบ BC Call Center — โหมดมืด (Command Center Standby)](docs/screenshots/command-center-dark.png)
-
-![ระบบ BC Call Center — โหมดสว่าง (J.A.R.V.I.S กำลังสนทนาสด)](docs/screenshots/command-center-light.png)
-
-![ระบบ BC Call Center — หน้าจอ CRM 360° และจัดการเคสลูกค้า](docs/screenshots/crm-workspace.png)
+![ภาพรวมสถาปัตยกรรมระบบ BC Call Center AI 5 คู่สาย](docs/screenshots/banana-architecture.jpg)
 
 ---
 
-## Objective (เป้าหมายของระบบ)
-- **ทำงานอัตโนมัติด้วย AI 100% และพัฒนาตัวเองได้ (Zero-Human & Self-Improving)**: J.A.R.V.I.S รับสายเข้าทั้ง 5 คู่สาย (`AUTO_ANSWER_AI=true`), ตอบคำถามและให้คำปรึกษาจนจบด้วยตัวเองในสาย (ห้ามชวนคุยกับพนักงานคนจริงหรือเสนอโอนสายเอง รับฝากเรื่องลงระบบเฉพาะเมื่อลูกค้าขอเองหรือใช้ BC Account เวอร์ชันเก่า), บันทึก CRM, วิเคราะห์ QA และพัฒนาปรับปรุงระบบในโปรเจกต์ `d:\yalecom` จากหลักฐานสายจริงได้ทุกส่วนภายใต้กฎเหล็ก **ห้ามเดา ห้ามมั่ว ห้ามแต่งเติมข้อเท็จจริงเอง**
-- **รวมระบบไว้ในที่เดียว (Unified Monorepo)**: รวม Frontend/SIP Engine (`server.mjs`, `lib/`, `src/`), ผู้ช่วยเสียง **J.A.R.V.I.S** (`jarvis/`), **คลังความรู้ Embedded BC Brain (`bcbrain/vault/` — 390 โน้ต + 735+ เมนู อ่านตรงเข้า RAM + PostgreSQL 18 `pgvector` ภายในโปรเจกต์เดียว ไม่ต้องผ่าน MCP HTTP API)** และชุดสถาปัตยกรรม **LiveKit SIP + LiveKit Agents** (`livekit-voice-ai/`) ไว้ในโปรเจกต์เดียว
-- **2 บทบาทหลักของ J.A.R.V.I.S (Dual Role — Sales + Call Center) แบบเป็นธรรมชาติไม่น่าเบื่อ**:
-  - **พนักงานขายโปรแกรม BC Ai Account**: คุยแบบเพื่อนผ่อนคลาย มีอารมณ์ในน้ำเสียง ไม่ซักไซ้ถามเยอะ ดึงให้ลูกค้าอยากคุยต่อสบายใจ พร้อมแนะนำจุดเด่น/โมดูลจากคลังความรู้จริงและรับฝากข้อมูลติดต่อกลับให้ทีมเดโม
-  - **พนักงาน Call Center แนะนำการใช้งาน**: ช่วยตอบวิธีใช้งาน เมนู ขั้นตอน การตั้งค่า และแก้ไขปัญหาโปรแกรม BC Ai Account ตรงจุดทีละขั้น
-  - **คลังความรู้ Voice-First Big Brain ในเครื่อง (`pythainlp` ตัดคำไทย + PostgreSQL 18 `pgvector` HNSW + Hybrid RRF, ไม่ผ่าน MCP HTTP API, Hot-Reload อัตโนมัติ)**:
-    - รวมคลังความรู้ **BC Brain (`bcbrain/vault/` — 390 โน้ต, 735+ เมนู 4 หลัก `1001`–`9070`, 600+ ข้อความ Error)** เป็นเนื้อเดียวกับโปรเจกต์นี้ โดยออกแบบเพื่อ **ระบบรับโทรศัพท์ด้วยเสียง (Voice-First)** โดยเฉพาะ: ตัดรูปภาพ Markdown, ลิงก์ YouTube และโน้ตสารบัญลิงก์สื่อล้วนออกทั้งหมด (`_strip_voice_media` + `_VOICE_EXCLUDE_SLUGS`) เพื่อนำพื้นที่งบคำตอบไปให้ข้อเท็จจริงและขั้นตอนที่ครบถ้วนเต็มที่ (`quick_answer` `ultra` 2,500 / `fast` 2,800 / `normal` 3,600 ตัวอักษร รวมได้สูงสุด 2–3 โน้ตที่เกี่ยวเนื่อง + แนบรหัสเมนู 4 หลักที่เกี่ยวข้องอัตโนมัติ และ Bootstrap Pack 25 โน้ตหลักครอบคลุมทุกโมดูล `1xxx`–`9xxx`)
-    - **ตัดคำภาษาไทยเฉพาะทางบัญชี/ERP (`pythainlp` `newmm` + Custom BC Domain Dictionary)**: รวมคำเฉพาะทาง ~160+ คำ (เช่น `โปรโมชัน`, `ซื้อครบแถม`, `ต้นทุนแฝง`, `นำเข้าต่างประเทศ`, `อัตราแลกเปลี่ยน`, `ที่อยู่จัดส่ง`, `พิกัดดาวเทียม`, `กลุ่มสมาชิกรวมแต้ม`, `ใบกำกับภาษีอย่างย่อ`, `พักบิล`, `สต็อกติดลบ`, `เข้าทีหลังออกก่อน`, `หักณที่จ่าย`, `ภพ30`, `งบกำไรขาดทุน`, `แยกสาขา`, `หลายนิติบุคคล`) พร้อมกฎแก้คำเพี้ยน STT ภาษาไทย (`โปรโมชั่น`→`โปรโมชัน`, `ซื้อสองแถมหนึ่ง`, `พักบิน`, `ไลโฟ`, `อัตราแรกเปลี่ยน`, `ที่อยู่จากส่ง`, `กี่เบิร์`, `เก็บรูปได้กี่ลูก`, `รวมแต้`, `ตัดแทบ`) เพื่อไม่ให้ตัดคำเฉพาะทางแยกออกจากกัน
-    - **PostgreSQL 18 `pgvector` HNSW + Thai `tsvector` GIN Hybrid RRF (`bccallcenter-pg` พอร์ต `127.0.0.1:5446`)**: แตกโน้ตและสารบัญ 735 เมนูเป็น **3,245 Section Chunks** ฝังเวกเตอร์ 1024 มิติด้วย Local Ollama **`bge-m3:latest`** (`jarvis/brain_pgvector.py`, `lib/brain-pgvector.mjs`, `docker-compose.brain.yml`) ค้นแบบ Single-SQL Hybrid RRF ผสาน **In-RAM BM25 + pgvector HNSW Cosine + PostgreSQL Thai GIN FTS** ทั้งใน J.A.R.V.I.S และช่องค้นหาบนหน้าเว็บ **สมอง BC** พร้อม Query Embedding LRU Cache, Incremental SHA-256 Sync อัตโนมัติ, Fail-Soft Circuit Breaker และ **Calibrated Semantic OOV Abstain Gate**
-    - **ระบบตอบตรงเป้าหมายสูงสุด 4 ชั้น (Target-Aware Answer Precision Engine & Holistic Intent Understanding)**:
-      1. **2-of-3 Triple-Ear Consensus & Domain Voting**: ซ่อมคำเพี้ยน Whisper GPU (`กี่ลูก`→`กี่รูป`, `กี่เบิร์`→`กี่เบอร์`, `รวมแต้`→`รวมแต้ม`, `ตัดแทบ`→`จัดแต้ม`) ตั้งแต่ด่านหูเมื่อ OpenThai `e2` & `e3` เห็นตรงกัน
-      2. **Clean Topic Separation + Topic-Pinning**: ปักหมุดหัวข้อเดิมเมื่อถามต่อสั้นๆ แต่แยกบริบทอัตโนมัติเมื่อลูกค้าถามคุณสมบัติ/หัวข้อใหม่ชัดเจน (`_STANDALONE_TOPIC_RE`, `_is_explicit_topic_switch`, กรองคำบ่น/คำคลุมเครือออกจาก `_extract_recent_topic`) ไม่ให้คำถามเก่าปนเปื้อนคำถามใหม่
-      3. **Question Target-Type Classifier 7 ประเภท + Target-Aware Section/FAQ Reranking + Multi-Aspect Fusion**: จำแนกเป้าหมายคำถาม (`count_limit`, `pricing_edition`, `where_menu_report`, `how_to_step`, `comparison`, `troubleshoot`, `yes_no_capability`) เพื่อดันคู่ Q&A/ตัวเลข/รหัสเมนูที่ตอบตรงเป้าขึ้นบนสุด พร้อมฟิวชันข้ามโน้ตอัตโนมัติ (เช่น นำเข้าต่างประเทศ `2051` + `3011` + `9021`, แนบรูป `5 ช่อง`/`25 MB`, ทะเบียนลูกหนี้เบอร์โทร/พิกัด GPS, กลุ่มสมาชิกรวมแต้ม) และคัด `BRAIN-NEARBY-SUPPLEMENT` เข้มขึ้น (`min_score=32.0`) ไม่ให้ดึงโน้ตคนละเรื่องมากวน
-      4. **Bullseye-First Voice Prompt & Target Cue Injection**: ฉีดคำชี้เป้าหมาย 1 บรรทัดก่อนตอบให้ J.A.R.V.I.S ตอบตรงจุดตั้งแต่ประโยคแรกทันที (ฟันธง/จำนวน/ราคา/ชื่อเมนู+รหัส 4 หลักครบทุกหลัก), ยอมรับการแก้ชื่อลูกค้าและซิงก์ทับ CRM ทันที, เล่าจุดเด่นโมดูลจริงเมื่อถูกถามเทียบคู่แข่งโดยไม่ข้ามไป Excel, คง `bge-m3` ใน VRAM (`keep_alive=-1` + pre-warm ตอนสายเข้า), และตรวจผลค้นทั้งหมดก่อนแจ้ง "ยังไม่มีข้อมูลยืนยัน" (ชุดทดสอบ Golden Target-Precision Benchmark **112 คำถาม** รวมตรวจข้อเท็จจริงเป้าหมายแบบ `hit_all`: `python scripts/sync-brain-pgvector.py --benchmark`)
-    - **วงจรพัฒนาสมองต่อเนื่อง (`Brain Miss Log` + ตรวจคุณภาพสายอัตโนมัติทุก 5 นาที + แจ้งเตือนขอข้อมูลจากลุงจืดบนหน้าแรก)**: บันทึกคำถามจากสายจริงที่ติด `Abstain` ลง `data/brain-miss-log.jsonl` (ปิดบังข้อมูลส่วนตัว 100%) จัดอันดับบนแท็บ **คำถามที่ตอบไม่ได้**; และ **`lib/quality-reviewer.mjs`** ตรวจสอบสายที่เข้ามาใหม่ + `Brain Miss Log` อัตโนมัติทุก **5 นาที** เพื่อคัดหัวข้อที่ AI ยังตอบไม่ได้หรือต้องการคำยืนยันมาแสดงบนแผง **`JeadInfoRequestPanel.tsx` ที่หน้าแรก** ให้ลุงจืดตอบสอนกลับเข้า `bcbrain/vault/` + `pgvector` + `/teach` ได้ทันทีในคลิกเดียว (`POST /api/quality/requests/answer`, ชุดทดสอบ: `node scripts/test-quality-review.mjs`)
-    - แบ่งการค้นหาสายโทรศัพท์อัตโนมัติ: (1) `QA_CACHE` ตอบใน ~10ms (กรองคำถามกำกวม/Abstain/ติดชื่อลูกค้า), (2) **Zero-Blocking Search-Planner (`0.05s` cap + `0ms` Intent Expander + แยกบริบทหัวข้อใหม่จาก `user` turn ไม่ให้คำตอบบอทเก่าปน)**, (3) **DeepSeek Fast-Response (ข้าม `bootstrap_pack` ซ้ำในสายที่ค้นสมองเจอแล้ว + จำกัดบริบท `PHONE_HISTORY_TURNS=6` และ `LLM_PHONE_MAX_TOKENS=360`)**, และ (4) **In-Process Direct Hybrid Engine (`quick_answer`, `batch_ask`, `lookup_menu`, `lookup_error`, `batch_read`, `read_note`, `search_brain`, `traverse_brain`, `list_notes`)** (ซ่อน `find_media` จาก LLM สายโทรศัพท์) พร้อม `aioice` APIPA ICE filter
-    - **ล็อกโซน `audience: "user"` 2 ชั้น (SQL + In-Memory) + Strict `🛑 Abstain` + Abstain-to-Nearby Verified Info Fallback**: สายลูกค้าและผู้ชมหน้าเว็บถูกบังคับให้อยู่ในโซนผู้ใช้งานเสมอ (ห้ามหลุดตาราง SQL/โค้ด/ไฟล์ภายใน); เมื่อ `quick_answer` / `batch_ask` คืน `🛑 Abstain` จะไม่แต่งเรื่องเอง แต่ค้นโน้ต/เมนูใกล้เคียงที่มีอยู่จริงจาก `BrainVaultMirror.search_nearby` (พร้อมตัวกรองคำบ่นลอยๆ เช่น `"ไม่เป็นอย่างงั้น"`/`"คุยต่อ"` ไม่ให้ดึงโน้ตผิดเรื่อง) และเสนอฝากเบอร์โทรกลับเฉพาะเมื่อจำเป็น ลูกค้าขอเอง หรือใช้ **BC Account เวอร์ชันเก่า** (ชุดทดสอบ: `python scripts/sync-brain-pgvector.py --benchmark`, `python scripts/test-mcp-startup.py`, `python scripts/test-voice-quality.py`)
-  - **ส่งเบอร์โทรเข้า J.A.R.V.I.S + แนะนำตัวว่าเป็น AI + จำชื่อ & ยืนยันเบอร์โทรกลับ + รวม Callback Ticket เบอร์เดียวกัน + คำแนะนำโทรกลับให้พนักงาน**: ส่งหมายเลขผู้โทร (`caller_phone`) และข้อมูลลูกค้าจาก CRM เข้าสู่ J.A.R.V.I.S โดยตรงพร้อมเก็บโปรไฟล์รายเบอร์ (`jarvis/sessions/caller_profiles.json`): สายใหม่ครั้งแรกจะแนะนำตัวว่าเป็นผู้ช่วย **AI** และแจ้งว่าถ้าต้องการคุยกับพนักงานจริงสามารถแจ้งให้โทรกลับได้ พร้อมถามขอชื่อลูกค้าให้สำเร็จ ทักทายลูกค้าเก่าด้วยเสียงแคชทันที (`~2 วิ`), ตอบเบอร์โทรที่โทรเข้ามาได้ และหากขอคุยกับพนักงานจริงหรือขอให้โทรกลับจะถามยืนยันก่อนเสมอว่าจะให้โทรกลับเบอร์นี้หรือเบอร์อื่น และถามเรื่องที่ต้องการให้โทรกลับ (ปัญหาของโปรแกรมหรือเรื่องอื่น) หากสายนี้ยังไม่มีหัวข้อคุยต่อเนื่อง ก่อนบันทึก `leave_message` และส่ง event `callback_request` สร้าง Ticket ด่วน (`source: "ai_callback"`) **โดยหากเบอร์เดียวกันมี Ticket ที่ยังเปิดอยู่จะสรุปรวมเป็น 1 Ticket เดียวอัตโนมัติ** พร้อมแสดงรายละเอียดครบทุกประเด็น, **คำแนะนำในการโทรกลับให้พนักงาน** (จากกฎโดเมน + Post-Call QA), กระดิ่ง + **เสียงพูดแจ้งเตือนภาษาไทย (Web Speech API, 0 เครดิต ElevenLabs)**, แท็บ `โทรกลับ`, ปุ่มกด **`รับทราบแล้ว`** และ **`ปิด Ticket (พนักงานรับรู้แล้ว)`** ซิงก์เรียลไทม์ทุกหน้าจอ (พร้อมปกปิดข้อมูลในโหมดผู้ชม 100%, ชุดทดสอบ: `node scripts/test-callback-ticket.mjs`)
-- **รับสายเข้าพร้อมกันสูงสุด 5 คู่สาย (Inbound-Only) พร้อมหน้าจอ Realtime 100%** ผ่าน SIP Trunk (UDP 5060 / G.711 PCMU 8kHz), WebSocket Heartbeat + Watchdog Auto-Reconnect (`LIVE` latency indicator), บทสนทนาสด (Live Transcript Feed + คำพูดสดแบบ Karaoke ทุก 180ms), Live Audio Meter จริง (ผู้โทร/AI), Motion Graphic เรดาร์/คลื่นเสียง และโหมดมืด/สว่าง
-- **กระแสเสียงต่อเนื่อง 20ms Outbound RTP + ElevenLabs `eleven_v4_turbo` โหมดประหยัด (`ELEVENLABS_ECONOMY_MODE=true`) + ITU-T G.711 μ-law & Telephony DSP**:
-  - ตัวส่งกระแสเสียง `20ms` Drift-Compensated Outbound RTP Pacer พร้อม 60ms empty-queue jitter grace, Barge-in Flush และ **ตาราง ITU-T G.711 μ-law 16-bit (`MULAW_BIAS = 0x84`, `MULAW_MAX = 32635`)** ใน `lib/g711.mjs` / `src/lib/audio-bridge.ts` ทำให้เสียงบันทึก/เสียงออกสายคมชัดไม่แตกพร่า
-  - **เลือกเครื่องสังเคราะห์เสียงด้วย `TTS_PROVIDER` ใน `jarvis/.env`**: ระบบที่ใช้งานจริงตั้งเป็น `elevenlabs` คือ **ElevenLabs `eleven_v4_turbo` Streaming TTS** (`jarvis/elevenlabs_tts.py`, ปรับจูนเฉพาะสายโทรศัพท์ `stability 0.65`, `style 0.0`, `similarity_boost 0.72`, ปิด speaker boost, `0 GPU VRAM`, อัตรา `0.5 credit/ตัวอักษร` ทาง API) เปิด **`ELEVENLABS_ECONOMY_MODE=true`** รวมคีย์แคชทุกโทนอารมณ์เป็นหนึ่งเดียว (ไม่เสียเครดิตซ้ำ 3 เท่า), ล้างอักขระตกแต่งและช่องว่างก่อนเทียบแคช, เก็บ **Local Disk PCM Cache สูงสุด `2,000 MB`** และสลับไปใช้เสียงสำรอง **Local OmniVoice (`hotdogs/omnivoice-thai`)** ในเครื่องโดยอัตโนมัติหากเครือข่ายหรือเครดิตขัดข้อง (รองรับค่า `gemini`, `omnivoice`, และ `auto` ด้วย) เสียงทุกแบบผ่าน **Bandpass 110–3500 Hz + Soft Pause Noise Gate + Headroom Limiter `0.78`** ใน `jarvis/voice_agent.py` เพื่อตัดเสียงฮัม/ซ่าช่วงหยุดพูด (ชุดทดสอบ: `python scripts/test-tts-audio-clean.py`)
-  - **เสียงสำรองอัตโนมัติ ไม่ปล่อยสายเงียบ**: ในโหมด ElevenLabs หากสังเคราะห์เสียงล้ม (เช่น เครดิตหมดหรือเครือข่ายขัดข้อง) `speak()` จะสลับไปใช้ Local OmniVoice เอง โดยโหลดโมเดลเฉพาะครั้งแรกที่จำเป็น สายนั้นใช้เสียงในเครื่องต่อจนจบสาย และสายถัดไปจะลอง ElevenLabs ใหม่ (ชุดทดสอบ: `test_cloud_tts_failure_falls_back_to_local_voice` ใน `scripts/test-voice-quality.py`)
-  - **Local Disk TTS Cache (`jarvis/cache/tts/`) & Ollama Cloud DeepSeek FAQ Cache (`jarvis/cache/qa_cache.json`)**: เก็บไฟล์เสียง PCM 24kHz ลงดิสก์ (LRU สูงสุด `2,000 MB`) และเก็บคำตอบ FAQ ที่ผ่าน Judge จาก **Ollama Cloud (`deepseek-v4.1-flash`, `reasoning_effort="none"`)** แล้ว (TTL `30 วัน`, สูงสุด `1,500` รายการ, จับคำถามซ้ำ/หางเสียงต่าง/ใกล้เคียงอัตโนมัติ, กันคำตอบขัดข้องไม่ให้เข้า cache) เพื่อให้คำถามซ้ำใช้เสียงแคช `0` เครดิตและ `0` LLM Token (ตรวจสถิติได้ที่ `GET /cache/stats`)
-- **ระบบกันเสียงไอ/เสียงรบกวนรอบข้าง + Word-Verified Barge-in**:
-  - กรองเสียงฮัม/ลมความถี่ต่ำด้วย **80 Hz High-Pass Filter** (`scipy.signal.butter/sosfilt`), **Noise Floor Gate (`-38 dBFS` สำหรับการรับสาย / `-31 dBFS` สำหรับพูดแทรกทั้ง word-verified และ confirmed-turn barge-in)**, ยืนยันเสียงพูดจริงด้วย STT VAD (`voiced()`) ใน `determine_pause` พร้อม **Semantic Incomplete-Turn Extension** (`0.55s` ปกติ / `0.95s` เมื่อค้างคำเชื่อม), **300ms VAD jitter tolerance + Hard Turn-End Cap** (กัน `EARLY_STT` ถูกยกเลิกซ้ำซ้อนและกันเดดแอร์ 10+ วิ), เก็บคำพูดค้าง (`carry`) ข้ามเธรด, กรองเสียงหลุดสั้นกว่า `0.15s` (พื้น `0.08s` สำหรับ `SIP_CUT_INS`) และกันจับคำเชื่อม/คำไทยที่มี `ชื่อ` แฝงเป็นชื่อลูกค้า พร้อมจับคำแก้ชื่อลูกค้าอัตโนมัติซิงก์ทับ CRM ทันที
-  - ขณะบอทกำลังพูดจะไม่ตัดคำตอบจากเสียงคลิก/เสียงรบกวนสั้น `0.03s–0.13s` โดยตรวจทั้งความยาวเสียงพูดจริงจาก VAD (`voiced_s >= 0.12s` สำหรับคำสั่งหยุด/คีย์เวิร์ด และ `>= 0.22s` ทั่วไป) และ **OpenThai CPU Streaming** (`>= 3` ตัวอักษรฐาน, `barge_in_confirmed` + ล้างคิว 20ms RTP ทันที) ชุดทดสอบ: `python scripts/test-barge-in.py`, `python scripts/test-turn-onset.py`
-- **ระบบฟัง 3 หูขนาน 6 ภาษา (Dual-Mode Triple-Ear ASR — ไทย / ลาว / อังกฤษ / จีน / ญี่ปุ่น / เกาหลี)**:
-  - **สายภาษาไทย (GPU + CPU ขนานแบบแยก Pool)**: หูที่ 1 ใช้ **`typhoon-whisper-turbo`** บน GPU (`language="th"`, `BC_STT_PROMPT`, `repetition_penalty=1.15`, `no_repeat_ngram_size=3`, และตัวตรวจคำซ้ำพยางค์/คำโดเมนเห็นตรงกันของ `e2/e3` สลับไป OpenThai อัตโนมัติ, CER 2.3% ไม่หลอนเสียงไทยเป็นภาษาอังกฤษ) พร้อม GPU busy semaphore กันคิวกอง timeout เป็นลูกโซ่ คู่กับ **หูที่ 2 (`OpenThai 2.0 th-TH`)** และ **หูที่ 3 (`OpenThai 2.0 th-mix`)** บน CPU Pool แยกต่างหากสำหรับตรวจคำแทรก (Word-Verified Barge-in) และจับคำขอเปลี่ยนภาษา/ประโยคอังกฤษล้วน + อ่านออกเสียง URL (`www.bcaccount.com`) และ LINE ID (`@bcaccount`) เป็นภาษาไทยชัดเจนก่อนส่ง TTS
-  - **สายภาษาอื่น (`en / zh / ja / ko / lo`)**: หูที่ 1 ใช้ **`faster-whisper-large-v3-turbo`** บน CPU (`int8`, `0 GB GPU VRAM`) ถอดเสียงเป็นอักษรของภาษานั้นแท้ๆ โดยไม่ทับศัพท์เป็นคำไทย พร้อม OpenThai CPU ขนานเพื่อรับคำสั่งกลับภาษาไทย
-  - พูดเสียงแจ้งคั่นระหว่างค้นข้อมูลแบบสุ่ม 8 คำสั้นๆ เป็นธรรมชาติ (ไม่ขึ้นต้นด้วย "อ๋อ" ซ้ำซาก, Pre-rendered 0ms ไม่ใช้ GPU ตอนโทร)
-- **บันทึกเสียงสนทนาจริง (Dual-Channel WAV) + เล่นย้อนหลัง Sync บทสนทนา + ปุ่มสอน AI 1 คลิก**:
-  - `lib/call-recorder.mjs` บันทึกไฟล์เสียง Stereo 8kHz (`data/recordings/<sessionId>.wav`, ช่องซ้าย = ผู้โทร, ช่องขวา = J.A.R.V.I.S/เจ้าหน้าที่) สงวนสิทธิ์เปิดฟังเฉพาะแอดมินผ่าน `GET /api/recordings/:sessionId` (รองรับ HTTP Range Seek)
-  - ในลิ้นชัก QA (`CallQaDrawer.tsx`) คลิกปุ่มเวลาในบทสนทนาเพื่อข้ามเสียงไปวินาทีนั้นทันที พร้อมปุ่ม **"สอน AI"** 1 คลิก (`POST /api/teach`) บันทึกคำตอบที่ถูกต้องลงคลัง FAQ ของ J.A.R.V.I.S เพื่อตอบได้ทันทีในสายถัดไป
-- **Live Buying Signal + แดชบอร์ดสถิติ & Cache ROI + Emotion-Aware Voice + Auto Follow-up Card**:
-  - แสดงป้าย **สัญญาณอารมณ์ & โอกาสปิดการขายแบบเรียลไทม์** (`สนใจซื้อสูง` / `กำลังพิจารณา` / `คุยสบายใจ` / `เริ่มกังวล`) บนการ์ดคู่สายและ Hero
-  - แท็บ **สถิติ & ROI** (`AnalyticsWorkspace.tsx` + `GET /api/analytics`): สรุปจำนวนสายรายวัน/7 วัน, CSAT & AI Quality, สัดส่วนอารมณ์, Top หัวข้อ/โมดูลที่สนใจ, สถิติประหยัดเครดิต TTS/QA Cache และตารางจัดการคลังคำตอบที่สอน AI
-  - **Emotion-Aware Voice Tuning**: ปรับโทนเสียง ElevenLabs `eleven_v4_turbo` อัตโนมัติ 3 อารมณ์ (`friendly` / `empathy` / `upbeat`) ตามบริบทคำพูด (มีผลเฉพาะโหมด ElevenLabs)
-  - **Auto Follow-up Message Card**: หลังวางสาย DeepSeek สร้างข้อความสรุปสำหรับส่งลูกค้า + แท็กโมดูลที่สนใจ พร้อมปุ่มคัดลอก 1 คลิกในหน้า QA (ไม่จำเป็นต้องเชื่อมต่อ LINE API)
-- **ระบบหลายภาษา: หนึ่งสายหนึ่งภาษา เปลี่ยนได้เมื่อลูกค้ายืนยันเท่านั้น (Multi-Language & Translation)**:
-  - **เบอร์เดิม**: จำภาษาประจำของเบอร์นั้นจาก CRM (`preferredLanguage`) ใช้ฟัง (STT) และแปลคำตอบจากฐานความรู้เป็นภาษาของลูกค้าทันที
-  - **เบอร์ใหม่**: ค่าเริ่มต้นเป็น **ภาษาไทย** พร้อมทักทายทันทีว่าคุยได้ทุกภาษา (Pre-rendered 0ms wait)
-  - **ตอบภาษาเดียวตลอดสาย**: AI ตอบเป็นภาษาของสายเท่านั้น ไม่สลับภาษาเองและไม่ถามเรื่องภาษาเอง คำที่ฟังเพี้ยนเป็นภาษาอื่น (เช่น "Okay." หรือคำจีนสั้นๆ) ไม่ทำให้ภาษาเปลี่ยน
-  - **เปลี่ยนภาษาต้องถามและได้คำยืนยันก่อนทุกครั้ง**: เมื่อลูกค้าพูดภาษาอื่นชัดเจน หรือพูดขอเปลี่ยนภาษา ระบบถาม 1 คำถามด้วยภาษานั้น ("ต้องการเปลี่ยนเป็นภาษา…ไหม") ลูกค้าตอบรับในรอบถัดไป (ใช่/ครับ/Yes/好的 หรือพูดต่อเป็นภาษานั้นชัดเจน) จึงเปลี่ยนทั้งการฟัง การตอบ เสียงพูด และบันทึกลง CRM แล้วใช้ภาษานั้นไปจนกว่าจะยืนยันเปลี่ยนอีกครั้ง ถ้าปฏิเสธหรือไม่ตอบ คำถามนั้นถูกยกเลิกและคุยภาษาเดิมต่อ
-  - **เจ้าหน้าที่เปลี่ยนให้ได้ทันที**: กดเลือกภาษาบนการ์ดคู่สาย ไม่ต้องถามยืนยัน
-  - ชุดทดสอบกติกา: `python scripts/test-language-rules.py` (กรณีฟังเพี้ยนจากสายจริง + ลำดับถาม-ตอบ-เปลี่ยนภาษา + การเลือกหูหลัก)
-- **ระบบ CRM 360° + บอร์ดติดตามเคสอัตโนมัติ**:
-  - Screen-Pop แสดงชื่อลูกค้า บริษัท ระดับ (`VIP` / `ต้องดูแลพิเศษ`) ภาษา และจำนวนเคสค้างทันทีที่สายเข้า
-  - แนบข้อมูล CRM + โน้ต + เคสค้าง + ประวัติการคุยเดิมให้ **J.A.R.V.I.S** เพื่อคุยต่อเนื่องได้เหมือนพนักงานคนจริง
-  - สร้างเคสติดตาม (`TCK-...`) ให้อัตโนมัติเมื่อ DeepSeek QA พบว่าสายนั้นยังแก้ไม่จบหรือต้องให้เจ้าหน้าที่ติดต่อกลับ
-- **วิเคราะห์คุณภาพสายอัตโนมัติหลังวางสาย (Post-Call QA)** ด้วย **Ollama Cloud (`deepseek-v4.1-flash`)** แสดงคะแนน CSAT (`/10`), คะแนนคุณภาพ AI (`/10`), อารมณ์และแนวโน้มอารมณ์ลูกค้า, หัวข้อ/สรุปบทสนทนา, สถานะและวิธีแก้ไข, ความเร่งด่วน/Follow-up และ AI Coaching Tip
-- **โหมดผู้ชมดูได้ทุกฟีเจอร์พร้อมปกปิดความลับ 100% + สวิตช์เปิด-ปิดเสียง/ไมค์ & Auto-Sync แอดมินหลายคน**:
-  - **ผู้ชมทั่วไปดูได้ครบทุกฟีเจอร์แบบ Read-Only**: เปิดดูหน้า `ศูนย์รับสาย`, `โทรกลับ`, `บันทึก QA`, `รายเบอร์`, `สายเข้า`, `ระบบ CRM 360°`, `บอร์ดติดตามเคส`, `สถิติ & ROI` และ **`สมอง BC`** (ดูคลังโน้ตโซนลูกค้า, ค้นหาสารบัญเมนู 4 หลัก `1001–9070`, คลิกข้าม `[[wikilinks]]`, และดูรายการ `Wishlist` ที่รอเติม — โดยฝั่งเซิร์ฟเวอร์ `lib/brain-store.mjs` บล็อกโน้ตโซนเทคนิค `dev` และปกปิดเบอร์มือถือสำหรับผู้ชม ขณะที่แอดมินสลับดูได้ทั้งโซนลูกค้า/เทคนิค/ทั้งหมด) และฝั่งเซิร์ฟเวอร์ (`lib/auth.mjs`) จะปกปิดข้อมูลความลับทุกจุดก่อนส่งออก ทั้งเบอร์โทร (`•••-•••-••#01`), ชื่อ/ชื่อเล่นลูกค้า (รวมชื่อที่ปรากฏในบทสนทนา/สรุป QA อิสระ), ชื่อร้าน/บริษัท, อีเมล, IP, โน้ต CRM ส่วนตัว, ชื่อพนักงาน, และ host/IP ของ SIP Trunk
-  - **เห็นข้อมูลเต็มและควบคุมระบบเฉพาะบัญชีผู้ดูแล (`ADMIN_EMAIL` / `ADMIN_EMAILS`)**: สงวนสิทธิ์การเปิดฟังไฟล์เสียง (`/api/recordings/*`), เสียง RTP, การควบคุมสาย/CRM/Ticket และ `POST/DELETE /api/teach` ให้บัญชีผู้ดูแลที่ล็อกอิน Google ตรงกับรายการอีเมลใน `ADMIN_EMAIL` หรือ `ADMIN_EMAILS` (ใน `.env.local`, คั่นหลายบัญชีด้วย `,`) เท่านั้น และปิด `/api/internal/idle` เฉพาะ loopback
-  - **สวิตช์เปิด–ปิดเสียง/ไมค์และเสียงเตือน Ticket สองทาง + ปิดเสียงโทรศัพท์อัตโนมัติ**: ปิดเสียงเรียกเข้าและสตรีมเสียง RTP เรียลไทม์อัตโนมัติสำหรับสายที่ AI ดูแล พร้อมสวิตช์ **เสียง/ไมค์** และ **เสียงเตือน Ticket** ที่กดเปิดและปิดกลับได้จริง (`AudioBridge.disableAudio()` ปิดสตรีมไมโครโฟนและหยุดเสียงสนทนาทันที), ปุ่ม **ฟังเสียง ↔ หยุดฟัง** รายสาย และป้องกันปุ่ม/ฟอร์มค้างทุกหน้าจอ (ชุดทดสอบ: `node scripts/test-security-and-audio.mjs`)
-  - **Auto-Sync สำหรับผู้ดูแลเข้าพร้อมกันหลายคน (Multi-Admin Real-Time Sync)**: ซิงก์สถานะคู่สาย, คำสั่งควบคุมสาย, การแก้เคส CRM/ผู้รับผิดชอบ, การแจ้งเตือนเมื่อผู้ดูแลท่านอื่นอัปเดตข้อมูลลูกค้าระหว่างกำลังแก้ไข, คลังสอน AI (`data_sync`), และการแจ้งเตือน Toast (`admin_action` เฉพาะแอดมิน) รวมถึงตรวจสิทธิ์ Google Session และธีมข้ามแท็บอัตโนมัติ
+## Objective (เป้าหมายและความสามารถหลัก)
+
+- **ทำงานอัตโนมัติด้วย AI 100% ไม่ต้องใช้คนรับสาย (Zero-Human & Inbound-Only)**: J.A.R.V.I.S รับสายเข้าพร้อมกันได้สูงสุด **5 คู่สาย** (`AUTO_ANSWER_AI=true`) ผ่าน SIP Trunk (`UDP 5060` / `G.711 PCMU 8kHz`), ให้คำปรึกษาการขายและแนะนำวิธีใช้งานโปรแกรม **BC Ai Account** จนจบในสายด้วยตัวเอง, บันทึกประวัติ CRM 360°, อัดเสียงสองช่อง (Stereo WAV), วิเคราะห์ QA หลังวางสาย และรับฝากเรื่องลงระบบเฉพาะเมื่อลูกค้าเอ่ยปากขอฝากเองหรือใช้ BC Account เวอร์ชันเก่า
+- **Dual Role — พนักงานขาย + Call Center ในตัวเดียว**: คุยแบบธรรมชาติเป็นกันเอง ตอบตรงเป้าหมายตั้งแต่ประโยคแรก (ฟันธง/จำนวน/ราคา/ชื่อเมนู + รหัสเมนู 4 หลักครบถ้วน) ภายใต้กฎเหล็ก **ห้ามเดา ห้ามมั่ว ห้ามแต่งเติมข้อเท็จจริงเอง** ตรวจทานทุกประโยคด้วย `DeepSeekJudge` + `grounding.py`
+- **สนทนา 6 ภาษาอัตโนมัติ (`ไทย / ลาว / อังกฤษ / จีน / ญี่ปุ่น / เกาหลี`)**: จดจำภาษาประจำเบอร์ใน CRM (`preferredLanguage`), หนึ่งสายหนึ่งภาษา, เปลี่ยนภาษาเฉพาะเมื่อถามยืนยันและลูกค้าตอบรับชัดเจน (หรือเมื่อผู้ดูแลกดสลับภาษาบนหน้าจอ)
+- **Embedded Local BC Brain (`390` โน้ต, `252` โน้ตโซนลูกค้า, `735` เมนู 4 หลัก `1001–9070`, `3,332` Vector Chunks)**: อ่านตรงจาก `bcbrain/vault/` เข้า RAM พร้อม hot-reload โดย **ไม่ผ่าน MCP HTTP API**, ตัดคำไทยด้วย `PyThaiNLP` + พจนานุกรมเฉพาะทางบัญชี ~160+ คำ และค้นแบบ Hybrid RRF บน PostgreSQL 18 `pgvector` + ล็อกโซน `audience: "user"` 2 ชั้น (SQL + In-Memory) ไม่ให้หลุดชื่อตาราง/โค้ดภายใน
+- **ระบบพัฒนาตัวเองอัตโนมัติ & ประหยัด Token 3 ระดับ**: ตรวจสายใหม่ทุก 5 นาที + `Brain Miss Log` พร้อมแจ้งหัวข้อที่ยังขาดข้อมูลบนหน้าแรก (`JeadInfoRequestPanel.tsx`) ให้ผู้ดูแลตอบสอนกลับเข้าสมอง BC และ `QA_CACHE` ได้ในคลิกเดียว
 
 ---
 
-## Architecture & Workflow
+## สถาปัตยกรรมโมเดล AI อย่างละเอียด (Local Models vs Cloud API & Cache)
+
+ระบบออกแบบแบบ **Hybrid Local-First** เพื่อดึงความเร็วเสียงระดับโทรศัพท์จริง (ต่ำกว่า 1–2 วินาที), ลดภาระ GPU VRAM, คุมค่าใช้จ่าย API ให้ต่ำที่สุด และทำงานต่อได้แม้ Cloud TTS ขัดข้อง
+
+![สถาปัตยกรรมโมเดล AI — Local Models บนเครื่อง vs Cloud API & Cache](docs/screenshots/banana-local-models.jpg)
+
+### 1. Local AI Models & Engines (รันบนเครื่องตัวเอง 100% — ไม่เสียค่า API)
+
+| ส่วนการทำงาน | โมเดล / เอนจินที่ใช้จริง (จากโค้ด) | อุปกรณ์ที่รัน | บทบาทและค่าพารามิเตอร์จริงในระบบ |
+| :--- | :--- | :--- | :--- |
+| **หูที่ 1 — Thai Final STT** | **`typhoon-ai/typhoon-whisper-turbo`** (แปลง CTranslate2 ใน `jarvis/models/typhoon-whisper-turbo-ct2`) | **GPU CUDA** (`int8_float16`) | ถอดเสียงสายภาษาไทยหลัก ความแม่นยำสูง (CER ~2.3% บนสายโทรศัพท์ 8kHz), ใช้ `BC_STT_PROMPT`, `repetition_penalty=1.15`, `no_repeat_ngram_size=3` และ GPU busy semaphore กันคิวซ้อน |
+| **หูที่ 2 & 3 — Streaming Thai/Mix STT** | **`iapp/OpenThai2.0-ASR-Streaming-ONNX`** (`encoder.onnx` + `decoder_joint.onnx` ใน `jarvis/models/openthai2_asr_fp32`) | **CPU** (`onnxruntime`, `8 threads`) | รันขนาน 2 โหมด (`th-TH` prompt `32` และ `th-mix` prompt `63`, `16 kHz`, `N_FFT=512`, `128 mel bins`) สำหรับ **Live Karaoke ทุก `180ms`**, **Word-Verified Barge-in** กันเสียงไอ/รบกวน, และ **2-of-3 Triple-Ear Consensus** ซ่อมคำเพี้ยน |
+| **หูสายภาษาต่างประเทศ (6 ภาษา)** | **`mobiuslabsgmbh/faster-whisper-large-v3-turbo`** | **CPU** (`int8`, `0 GB VRAM`) | ถอดเสียงภาษาอังกฤษ/จีน/ญี่ปุ่น/เกาหลี/ลาวเป็นอักษรภาษานั้นแท้ๆ โดยไม่แย่ง GPU และใช้ใน `scripts/wav-transcribe.py` สำหรับวิเคราะห์ไฟล์เสียง WAV ย้อนหลัง |
+| **ตรวจจับเสียงพูด & กรองสัญญาณสายโทร** | **`Silero VAD`** (ผ่าน FastRTC) + **`scipy.signal` Telephony DSP** + **ITU-T G.711 μ-law** (`lib/g711.mjs`) | **CPU** | `min_silence_duration_ms=400`, `VAD_MIN_SPEECH_MS=100`, `SIP_PAUSE_SILENCE_S=0.55`, `SIP_INCOMPLETE_PAUSE_S=0.95`, 80Hz High-Pass Filter, Noise Floor Gate (`-38 dBFS` รับสาย / `-31 dBFS` พูดแทรก), Bandpass `110–3500 Hz`, Outbound RTP Pacer `20ms` |
+| **Embedding Model (Local Ollama)** | **`bge-m3:latest`** (`http://127.0.0.1:11434/api/embed`, ขนาด ~`1.2 GB`) | **Local Ollama** (`keep_alive=-1`) | แปลงข้อความเป็นเวกเตอร์หลายภาษา **1,024 มิติ** (`~20–60ms` warm) พร้อม Query Embedding LRU Cache และ Pre-warm ตอนสายเข้า |
+| **Vector DB & Thai FTS** | **PostgreSQL 18 + `pgvector`** (`pgvector/pgvector:0.8.6-pg18`, พอร์ต `127.0.0.1:5446`) + **`PyThaiNLP` (`newmm`)** | **Docker Local** (`bccallcenter-pg`) | Single-SQL **Hybrid RRF** ผสาน `pgvector` HNSW Cosine (`hnsw.ef_search=64`) + `GIN tsvector` ภาษาไทย (พจนานุกรมบัญชีเฉพาะทาง ~160+ คำ) + In-RAM BM25 Fail-Soft Circuit Breaker (`3,332 chunks`) |
+| **Local TTS Fallback (0 เครดิต)** | **`hotdogs/omnivoice-thai`** (ต่อยอด `k2-fsa/OmniVoice`) + **`f5_tts_th.normalize`** | **GPU / CPU Local** | สังเคราะห์เสียงไทย `24 kHz` แบบ Voice Cloning (`ref_audio.wav`, diffusion `14–16` steps, `TTS_SPEED=0.88`, `TTS_RMS=0.14`) สลับใช้งานอัตโนมัติทันทีหาก Cloud TTS ขัดข้องหรือเลือก `TTS_PROVIDER=omnivoice` |
+| **Browser Voice Alert (0 เครดิต)** | **Web Speech API** + Web Audio API (`src/lib/voice-alert.ts`) | **Browser Local** | อ่านแจ้งเตือนและเล่นกระดิ่งภาษาไทยเมื่อมีเคสลูกค้าขอให้โทรกลับ (`callback_ticket`) โดยไม่ใช้เครดิต TTS |
+
+### 2. Cloud AI & Cost-Saving Cache Layer (คุมต้นทุนและเร่งความเร็วสูงสุด)
+
+| ส่วนการทำงาน | บริการ / โมเดลที่ใช้จริง | โหมดประหยัดต้นทุน & แคช | บทบาทและค่าพารามิเตอร์จริงในระบบ |
+| :--- | :--- | :--- | :--- |
+| **LLM สมองสนทนา + Judge** | **`deepseek-v4.1-flash`** ผ่าน **Ollama Cloud** (`https://ollama.com/v1`) | **`QA_CACHE` (`0` Token)** + ข้าม `bootstrap_pack` ซ้ำเมื่อค้นเจอแล้ว | `reasoning_effort="none"`, `LLM_TEMPERATURE=0.2`, `PHONE_HISTORY_TURNS=6`, `LLM_PHONE_MAX_TOKENS=360` + `DeepSeekJudge` + `grounding.py` ตรวจตัวเลขและคำเทียบแหล่งจริงทุกประโยค |
+| **Cloud TTS หลัก (0 GPU VRAM)** | **ElevenLabs `eleven_v4_turbo`** (`jarvis/elevenlabs_tts.py`) | **`ELEVENLABS_ECONOMY_MODE=true`** + **Disk Cache `2,000 MB`** | Streaming `pcm_24000`, `stability=0.65`, `similarity_boost=0.72`, `style=0.0`, ปิด speaker boost, รวมคีย์แคชทุกโทนอารมณ์เป็นหนึ่งเดียว เก็บไฟล์เสียงลง `jarvis/cache/tts/` เพื่อเล่นซ้ำที่ `0` เครดิต |
+| **Cloud TTS ทางเลือก** | **Google Gemini TTS `gemini-3.8-flash-tts`** (`jarvis/gemini_tts.py`) | สลับผ่าน `TTS_PROVIDER=gemini` | รองรับการใช้งานแทน ElevenLabs ได้ทันทีผ่าน env var |
+| **Post-Call QA & 5-Min Reviewer** | **`deepseek-v4.1-flash`** (`lib/call-analyzer.mjs` + `lib/quality-reviewer.mjs`) | **3-Tier Zero/Batched Token Pipeline** | วิเคราะห์ CSAT/อารมณ์/สรุป/Follow-up พร้อมฟิลด์ `missingInfo` ในรอบเดียวตอนวางสาย และรอบตรวจทุก 5 นาทีนำผลมาใช้ซ้ำที่ **`0` Token** |
+
+---
+
+## วงจร AI พัฒนาตัวเองอัตโนมัติ & โหมดประหยัด Token 3 ระดับ
+
+![วงจร AI พัฒนาตัวเอง & ประหยัด Token 3 ระดับ](docs/screenshots/banana-self-improving.jpg)
+
+1. **Tier 0A — ใช้ผลร่วมกับ Post-Call QA (`reused_qa`, 0 Token)**: เมื่อลูกค้าวางสาย `lib/call-analyzer.mjs` วิเคราะห์ QA พร้อมส่งฟิลด์ `missingInfo` ออกมาในคำขอเดียว รอบตรวจทุก 5 นาที (`lib/quality-reviewer.mjs`) จะหยิบผลไปแสดงบนหน้าแรกทันทีโดยไม่ยิง LLM ซ้ำ
+2. **Tier 0B & 0C — ข้ามสายสั้นและสายปกติ (`trivial_skip` / `clean_qa_skip`, 0 Token)**: ข้ามสายทักทาย/หลุดสั้นๆ และสายที่ผ่าน QA ดีแล้ว (`aiQualityScore >= 8`, `resolved: true`, ไม่มีคำติดขัด/Abstain) พร้อมรอสายที่กำลังวิเคราะห์ (`defer`) ไม่ให้ยิงซ้อน
+3. **Tier 2 — บีบอัดและรวมสายต้องสงสัยยิงครั้งเดียว (`auditBatchSessions`)**: เฉพาะสายที่ยังน่าสงสัยจะถูกตัดคำทักทายมาตรฐาน, ปิดบังเบอร์โทร (`XXX-XXX-1234`), จำกัด 8 เทิร์น/140 ตัวอักษร แล้วรวมส่ง **1 HTTP Request เดียวต่อรอบ 5 นาที** (`num_predict: 420`) พร้อมยุบรอบว่างซ้ำ (`idleChecks`) และแสดงป้าย **`ประหยัด Token • X tok`** บนหน้าแรก
+4. **ตอบสอน 1 คลิก (`POST /api/quality/requests/answer`)**: เมื่อผู้ดูแลพิมพ์คำตอบบนแผง `JeadInfoRequestPanel.tsx` ระบบจะบันทึกเข้า `bcbrain/vault/` + ซิงก์ `pgvector` + ส่ง `POST /teach` เข้า `QA_CACHE` ของ J.A.R.V.I.S ทันที
+
+---
+
+## ตัวอย่างหน้าจอระบบจริง (โหมดผู้ชม — ปกปิดความลับ 100%)
+
+> ภาพหน้าจอทุกภาพด้านล่างถ่ายจากระบบจริงใน **โหมดผู้ชม (Read-Only)** ซึ่งฝั่งเซิร์ฟเวอร์ (`lib/auth.mjs`) ปกปิดเบอร์โทรลูกค้า, ชื่อ/บริษัทลูกค้า, โน้ต CRM, อีเมล, ไฟล์เสียง และข้อมูล SIP Trunk ทั้งหมด พร้อมเบลอเลขคู่สาย Trunk ก่อนเผยแพร่
+
+### 1. หน้าแรก (`ศูนย์รับสาย`) — แผงตรวจคุณภาพสาย 5 นาที + ประหยัด Token (โหมดสว่าง / โหมดมืด)
+![หน้าแรก ศูนย์รับสาย — โหมดสว่าง](docs/screenshots/command-center-light.png)
+
+![หน้าแรก ศูนย์รับสาย — โหมดมืด](docs/screenshots/command-center-dark.png)
+
+### 2. แผงรับสาย 5 คู่สาย, KPI 4 ช่อง และบันทึกผล QA เรียลไทม์
+![แผงรับสาย 5 คู่สาย และบันทึก QA](docs/screenshots/command-center-lines.png)
+
+### 3. ระบบ CRM 360° & บอร์ดติดตามเคส
+![หน้าจอระบบ CRM 360° และจัดการเคสลูกค้า](docs/screenshots/crm-workspace.png)
+
+### 4. แดชบอร์ดสถิติ & ความคุ้มค่า Cache ROI
+![หน้าจอสถิติ Call Center และ Cache ROI](docs/screenshots/analytics-workspace.png)
+
+### 5. คลังความรู้ สมอง BC (`pgvector` Hybrid Search + สารบัญเมนู 4 หลัก)
+![หน้าจอคลังความรู้สมอง BC โซนผู้ใช้งาน](docs/screenshots/brain-workspace.png)
+
+---
+
+## Architecture, Tech Stack & Services
 
 ```mermaid
 flowchart LR
-    Caller["ลูกค้าโทรเข้า (PSTN / มือถือ)"] --> SIP["SIP Trunk (UDP 5060 / RTP)"]
+    Caller["ลูกค้าโทรเข้า (PSTN / มือถือ)"] --> SIP["SIP Trunk (UDP 5060 / G.711 PCMU)"]
     SIP --> Engine["Node.js SIP/RTP Engine (server.mjs + lib/sip-engine.mjs)"]
-    Engine <-->|WebRTC PCMU/8000 + Barge-in + POST /language + SSE| Jarvis["J.A.R.V.I.S Voice Agent (jarvis/voice_agent.py)"]
-    Engine <-->|Customer 360° + Language + Auto-Ticket| CRM["CRM Store (lib/crm-store.mjs -> data/crm-db.json)"]
-    Engine -->|Persist Transcript per Phone| Mem["CallMemoryStore (data/call-memory.json)"]
-    Engine -->|Post-Call Transcript| QA["Ollama Cloud DeepSeek (lib/call-analyzer.mjs)"]
-    Engine <-->|WebSocket /ws/sip| UI["Next.js Command Center & CRM UI (Dark / Light)"]
+    Engine <-->|WebRTC PCMU/8kHz + Barge-in + POST /language| Jarvis["J.A.R.V.I.S Voice Agent (jarvis/voice_agent.py)"]
+    Jarvis <-->|3-Ear Local STT + Silero VAD + OmniVoice Fallback| LocalAI["Local AI (Typhoon GPU / OpenThai CPU / Faster-Whisper CPU)"]
+    Jarvis <-->|In-Process Hybrid RRF| Brain["Embedded BC Brain (bcbrain/vault + pgvector:5446 + Ollama bge-m3:11434)"]
+    Jarvis <-->|LLM / Judge / Streaming TTS| CloudAI["Ollama Cloud DeepSeek + ElevenLabs (+ 2GB Disk Cache)"]
+    Engine <-->|Customer 360° + Language + Auto-Ticket| CRM["CRM & Quality Store (data/*.json)"]
+    Engine -->|Post-Call QA + missingInfo| QA["3-Tier Token-Saving 5-Min Reviewer (lib/quality-reviewer.mjs)"]
+    Engine <-->|WebSocket /ws/sip| UI["Next.js 15 Command Center UI (Dark / Light)"]
 ```
 
+### Tech Stack & Service Ports
+
+| บริการ / โมดูล | เทคโนโลยีหลัก | พอร์ต / โปรโตคอล | หน้าที่ |
+| :--- | :--- | :--- | :--- |
+| **Web Command Center & API** | Next.js 15, React 19, TypeScript 5.8, Tailwind CSS 4, `ws`, `lucide-react` | `HTTP/WS 3000` | หน้าจอ 5 คู่สาย, CRM 360°, สถิติ & ROI, สมอง BC, Auth Cookie, 5-Min Quality Reviewer |
+| **SIP / RTP & WebRTC Bridge** | Node.js `dgram` SIP/SDP + `werift` WebRTC + `lib/g711.mjs` | `UDP 5060` + RTP | รับสายเข้า 5 คู่สาย, แปลง G.711 μ-law 20ms Pacer, อัดเสียง Stereo WAV 8kHz |
+| **J.A.R.V.I.S Voice Agent** | Python, FastRTC, `ctranslate2`, `onnxruntime`, `faster-whisper`, `pythainlp`, `scipy`, `httpx` | `7860` (Owner) / `7861` (Public Line) | สมองเสียง AI, 3 หูฟังเสียง, Barge-in, 6 ภาษา, Grounding Judge, TTS & QA Cache |
+| **Vector Knowledge Base** | PostgreSQL 18 + `pgvector 0.8.6` (`docker-compose.brain.yml`) + `pg` / `pg8000` | `127.0.0.1:5446` | จัดเก็บ 3,332 Chunks (`1024-dim` HNSW + Thai GIN FTS), แยกโซน `user`/`dev` |
+| **Local Embedding Server** | Ollama (`bge-m3:latest`) | `127.0.0.1:11434` | สร้างเวกเตอร์ภาษาไทย/อังกฤษแบบโลคอล (`keep_alive=-1`) |
+| **Optional LiveKit Stack** | LiveKit Server + LiveKit SIP + Asterisk PJSIP (`livekit-voice-ai/`) | ดูใน `livekit-voice-ai/README.md` | ชุดสถาปัตยกรรม Full-Duplex LiveKit SIP ทางเลือก |
+
 ### โครงสร้างโปรเจกต์
-- `server.mjs` — Next.js Production/Dev Server + Auth API (`/api/auth/*`), `/api/analytics`, `/api/teach`, `/api/recordings/*` + WebSocket (`/ws/sip`) พร้อมบังคับสิทธิ์ผู้ดูแลและกรองข้อมูลความลับสำหรับผู้ชม
-- `lib/auth.mjs` — ตรวจสอบ Google ID Token, ตรวจสิทธิ์ `ADMIN_EMAIL`, ออก/ตรวจ `HttpOnly` HMAC-SHA256 Session Cookie และปกปิดข้อมูลความลับทุกจุดฝั่งเซิร์ฟเวอร์ (`sanitizeStateForViewer`, `sanitizeFreeTextForViewer`)
-- `lib/sip-engine.mjs` — SIP UDP Trunk (5 คู่สาย), RTP Audio Bridge, Auto-Answer, Multi-Language Routing, CRM Sync และ Post-Call QA trigger
-- `lib/jarvis-bridge.mjs` — WebRTC Bridge (`werift`, PCMU/8000), DataChannel/Energy Fast Barge-in และซิงก์ภาษา (`POST /language`)
-- `lib/crm-store.mjs` — ฐานข้อมูล CRM โลคอล (โปรไฟล์ลูกค้า 360°, ภาษาประจำเบอร์, เคสติดตามงาน และ Auto-Ticket จาก AI QA)
-- `lib/call-memory.mjs` — เก็บประวัติการสนทนารายเบอร์และสร้างบริบทคุยต่อเนื่อง (`data/call-memory.json`)
-- `lib/call-analyzer.mjs` — วิเคราะห์หลังวางสายผ่าน Ollama Cloud (`deepseek-v4.1-flash`)
-- `jarvis/` — ซอร์สโค้ด **J.A.R.V.I.S Voice Agent** (`voice_agent.py`, `brain_mirror.py`, `brain_pgvector.py`, `config.py`, `grounding.py`, `openthai_asr.py`, `google_tools.py`, `desktop_agent.py`, `static/`) รองรับ STT/TTS หลายภาษา, ตัดคำไทยพจนานุกรมเฉพาะทาง BC + PostgreSQL 18 `pgvector` HNSW Hybrid RRF และ `POST /language`
-- `lib/quality-review-store.mjs` + `lib/quality-reviewer.mjs` — ตัวตั้งเวลาตรวจคุณภาพสายใหม่ทุก 5 นาที (`data/quality-reviews.json`) แบบประหยัด Token 3 ระดับ (ใช้ผล `missingInfo` ร่วมกับ Post-Call QA ฟรี, ข้ามสายสั้น/ปกติที่ AI ตอบจบแล้ว, และรวมสายต้องสงสัยที่เหลือยิง LLM รอบเดียวต่อรอบ 5 นาที), คัดช่องว่างความรู้จากบทสนทนาจริงและ `Brain Miss Log`, พร้อม API ตอบสอนกลับเข้าสมอง BC ทันที
-- `src/components/JeadInfoRequestPanel.tsx` — แผงหน้าแรก (`ศูนย์รับสาย`) แสดงสถานะตรวจทุก 5 นาที, ป้าย **ประหยัด Token**, ประวัติตรวจย่อรอบว่าง, และรายการคำถามที่ AI ต้องการข้อมูลเพิ่มจากลุงจืด
-- `lib/brain-store.mjs` + `lib/brain-pgvector.mjs` — คลังความรู้ **สมอง BC** ฝั่ง Node.js (Hot-Reload + Hybrid Search ผ่าน `pgvector` + ล็อกโซน `user` สำหรับผู้ชม)
-- `docker-compose.brain.yml` + `scripts/sync-brain-pgvector.py` — คอนเทนเนอร์ PostgreSQL 18 (`pgvector/pgvector:0.8.6-pg18`, พอร์ต `127.0.0.1:5446`) และสคริปต์สร้างดัชนี/ทดสอบความแม่นยำ 30 คำถาม (`--benchmark`)
-- `src/` — หน้าจอ **ระบบ BC Call Center** (ค่าเริ่มต้น **โหมดสว่าง** สลับมืด/สว่างได้, Motion Graphic, แผง 5 คู่สายพร้อมปุ่มสลับภาษากลางสาย, ลิ้นชักผล QA และ **CRM Workspace**)
-- `scripts/seed-sme-demo-data.mjs` — ล้างข้อมูลเก่าและจำลองชุดข้อมูลสาธิตธุรกิจ SME (`48` ราย, `6` ภาษา, `165` สาย, `32` เคส) พร้อมคำแนะนำโทรกลับ
-- `scripts/start-jarvis.ps1` — สคริปต์รัน J.A.R.V.I.S จากโฟลเดอร์ `jarvis/`
-- `scripts/dev-on-the-fly-scan.mjs` — สแกนสายใหม่ที่อัดเสียงไว้ (`data/recordings/*.wav`), กันรีวิวซ้อนกันด้วย lock (`--lock`), ดึง log ของ J.A.R.V.I.S ในช่วงเวลาของสาย โดยตัดบรรทัดไล่ที่อยู่เครือข่าย (ICE) ออกให้เหลือเฉพาะบทสนทนา (`--jarvis-log`), ตรวจสายว่างก่อน Deploy (`--check-idle`) และบันทึกผลรีวิว (`--mark-done`) สำหรับรอบพัฒนาตัวเองอัตโนมัติทุก **4 ชั่วโมง** (งานตั้งเวลา `yalecom-dev-on-the-fly` ในแอป Claude Desktop — ขั้นตอนทั้งหมดอยู่ที่ [docs/dev-on-the-fly.md](docs/dev-on-the-fly.md))
-- `docs/brain-wishlist.md` — รายการ Markdown ค้างหัวข้อที่พบจากสายจริงของลูกค้าและต้องการให้ลุงจืดเพิ่มข้อมูลเข้า **BC Brain (สมอง)** (อัปเดตในรอบพัฒนาตัวเองทุก 4 ชม. พร้อมปิดบังข้อมูลส่วนตัวลูกค้า 100%)
-- `scripts/wav-analyze.mjs` + `scripts/wav-transcribe.py` — วิเคราะห์ไฟล์เสียงสองช่องของแต่ละสาย: เวลาที่ AI ใช้ตอบ, การพูดแทรก/พูดทับ, ช่วงเงียบ, ระดับเสียง และถอดเสียงซ้ำแยกช่องด้วย Whisper large-v3-turbo พร้อมภาษาที่ตรวจพบ
-- `scripts/restart-services.ps1` — รีสตาร์ท J.A.R.V.I.S / production server แบบเบื้องหลังเฉพาะเมื่อไม่มีสายค้าง ดูแล Reverse SSH Tunnel ของเว็บสาธารณะให้เปิดอยู่และต่อใหม่เองเมื่อหลุด (`-Target tunnel` = ตรวจ/เปิดเฉพาะ tunnel) แล้วตรวจว่าเว็บตอบ 200 (log อยู่ที่ `data/logs/server.log` และ `jarvis/logs/voice_agent.log`)
-- `scripts/autostart.ps1` — เปิดระบบเองหลังเข้า Windows ผ่าน Scheduled Task `BC Call Center Autostart`: รอ PostgreSQL ของสมอง BC และ Ollama พร้อม แล้วเปิดเฉพาะบริการที่ยังไม่ทำงาน (server / J.A.R.V.I.S / tunnel) ทำงานแบบไม่มีหน้าต่าง เริ่ม 30 วินาทีหลังเข้า Windows และตรวจซ้ำทุก 5 นาทีนาน 30 นาที (รอบที่ทุกอย่างทำงานอยู่แล้วจะไม่รีสตาร์ทอะไร) บันทึกผลรอบละบรรทัดที่ `data/logs/autostart.log`
-- `scripts/watchdog.ps1` — ระบบเฝ้าระวัง 24 ชม. ผ่าน Scheduled Task `BC Call Center Watchdog` ตรวจทุก 2 นาทีแบบไม่มีหน้าต่าง ครอบคลุม `server.mjs`, J.A.R.V.I.S, สถานะ `SIP registered`, Docker `bccallcenter-pg` และ Public SSH Tunnel; กู้คืนอัตโนมัติเฉพาะตอนไม่มีสายค้าง (ผ่าน `restart-services.ps1`) พร้อม grace period, cooldown และข้ามรอบเมื่อมีการ deploy/build อยู่ บันทึกสถานะที่ `data/watchdog-state.json` และ `data/logs/watchdog.log`
-- `livekit-voice-ai/` — ชุดสถาปัตยกรรม **Full-Duplex LiveKit Server + LiveKit SIP + LiveKit Agents (Python v1.x)** (Inbound-Only + Asterisk PJSIP Registrar + Multi-Language STT/LLM + DTMF Fast-Path + SIP REFER Transfer + Thai Normalizer) ดูรายละเอียดเพิ่มเติมที่ [livekit-voice-ai/README.md](livekit-voice-ai/README.md)
+
+- `server.mjs` — Next.js Production/Dev Server + Google Auth API (`/api/auth/*`), `/api/analytics`, `/api/teach`, `/api/recordings/*`, `/api/brain/*`, `/api/quality/*` + WebSocket (`/ws/sip`) พร้อมบังคับสิทธิ์ผู้ดูแลและปกปิดความลับสำหรับผู้ชม
+- `lib/auth.mjs` — ตรวจสอบ Google ID Token, ตรวจสิทธิ์ `ADMIN_EMAIL` / `ADMIN_EMAILS`, ออก/ตรวจ `HttpOnly` HMAC-SHA256 Session Cookie และปกปิดความลับทุกจุด (`sanitizeStateForViewer`, `sanitizeFreeTextForViewer`)
+- `lib/sip-engine.mjs` + `lib/g711.mjs` + `lib/call-recorder.mjs` — SIP UDP Trunk (5 คู่สาย), Outbound 20ms RTP Pacer, ITU-T G.711 μ-law, อัดเสียง Dual-Channel WAV 8kHz และ Trigger Post-Call QA
+- `lib/jarvis-bridge.mjs` — WebRTC Bridge (`werift`, PCMU/8000), Fast Barge-in และซิงก์ภาษา (`POST /language`)
+- `lib/crm-store.mjs` + `lib/call-memory.mjs` — ฐานข้อมูล CRM โลคอล (Customer 360°, ภาษาประจำเบอร์, รวม Callback Ticket เบอร์เดียวกัน) และประวัติการคุยรายเบอร์
+- `lib/call-analyzer.mjs` — วิเคราะห์หลังวางสายผ่าน Ollama Cloud (`deepseek-v4.1-flash`) พร้อมฟิลด์ `missingInfo` ในรอบเดียว
+- `lib/quality-review-store.mjs` + `lib/quality-reviewer.mjs` — ตัวตั้งเวลาตรวจคุณภาพสายใหม่ทุก 5 นาทีแบบประหยัด Token 3 ระดับ (`reused_qa` / `trivial_skip` / `clean_qa_skip` / `auditBatchSessions`) + `Brain Miss Log`
+- `lib/brain-store.mjs` + `lib/brain-pgvector.mjs` — คลังความรู้ **สมอง BC** ฝั่ง Node.js (Hot-Reload + Hybrid RRF ผ่าน `pgvector` + ล็อกโซน `user` สำหรับผู้ชม)
+- `jarvis/` — ซอร์สโค้ด **J.A.R.V.I.S Voice Agent** (`voice_agent.py`, `config.py`, `openthai_asr.py`, `brain_mirror.py`, `brain_pgvector.py`, `grounding.py`, `elevenlabs_tts.py`, `gemini_tts.py`, `qa_cache.py`)
+- `src/` — หน้าจอ **ระบบ BC Call Center** (`page.tsx`, `JeadInfoRequestPanel.tsx`, `LineCard.tsx`, `CallQaDrawer.tsx`, `CallbackAlertPanel.tsx`, `CrmWorkspace.tsx`, `AnalyticsWorkspace.tsx`, `BrainWorkspace.tsx`, `voice-alert.ts`, `audio-bridge.ts`)
+- `docker-compose.brain.yml` + `scripts/sync-brain-pgvector.py` — คอนเทนเนอร์ PostgreSQL 18 `pgvector` และสคริปต์ซิงก์ดัชนี + Benchmark 112 คำถาม
+- `scripts/` — สคริปต์รันระบบ, ตรวจรับอัตโนมัติ และดูแลความเสถียร 24 ชม. (`start-jarvis.ps1`, `restart-services.ps1`, `autostart.ps1`, `watchdog.ps1`, `wav-analyze.mjs`, `wav-transcribe.py`, `dev-on-the-fly-scan.mjs`, `test-*.mjs`, `test-*.py`)
 
 ---
 
-## Configuration
+## Configuration (การตั้งค่า — ใช้ค่า Placeholder เท่านั้น)
 
-### 1. ตั้งค่า BC Call Center (`.env.local`)
-คัดลอก `.env.example` เป็น `.env.local` (**ห้าม commit `.env.local` หรือ `data/` ลง Git**):
+> **คำเตือนด้านความปลอดภัย**: คัดลอก `.env.example` เป็น `.env.local` และ `jarvis/.env.example` เป็น `jarvis/.env` แล้วใส่ค่าจริงในเครื่องเท่านั้น — **ห้าม commit ไฟล์ `.env*`, API Key, รหัสผ่าน, Public IP, หรือ `data/` ลง Git เด็ดขาด**
+
+### 1. ตั้งค่าฝั่ง Server & Database (`.env.local`)
 
 | ตัวแปร | คำอธิบาย |
 | :--- | :--- |
-| `SIP_HOST` | Hostname หรือ IP ของ SIP Server |
-| `SIP_FAILOVER_HOST` | IP สำรอง (ถ้ามี) |
-| `SIP_PORT` | พอร์ต SIP (ค่าเริ่มต้น `5060`) |
-| `SIP_USER` | Username / เบอร์ Trunk |
-| `SIP_PASSWORD` | รหัสผ่าน SIP (เก็บใน `.env.local` เท่านั้น) |
-| `SIP_MAX_LINES` | จำนวนคู่สายสูงสุด (ค่าเริ่มต้น `5`) |
-| `PORT` | พอร์ต HTTP/WebSocket ของ Next.js (ค่าเริ่มต้น `3000`) |
-| `JARVIS_URL` | Endpoint ภายในของ J.A.R.V.I.S (ค่าเริ่มต้น `http://127.0.0.1:7861`) |
-| `AUTO_ANSWER_AI` | เปิดรับสายอัตโนมัติด้วย J.A.R.V.I.S (`true` / `false`) |
-| `OLLAMA_BASE_URL` | Endpoint ของ Ollama Cloud (`https://ollama.com`) |
-| `OLLAMA_MODEL` | โมเดล DeepSeek ล่าสุด (เช่น `deepseek-v4.1-flash`) |
-| `OLLAMA_API_KEY` | API Key ของ Ollama Cloud (เก็บใน `.env.local` เท่านั้น) |
-| `GOOGLE_CLIENT_ID` | Google OAuth 2.0 Web Client ID สำหรับปุ่มเข้าสู่ระบบด้วย Google (ต้องเพิ่มโดเมนใน Authorized JavaScript origins ใน Google Cloud Console) |
-| `ADMIN_EMAIL` / `ADMIN_EMAILS` | อีเมลบัญชี Google ที่มีสิทธิ์ผู้ดูแลเต็มรูปแบบ (ดูเบอร์จริงและควบคุมระบบได้ รองรับหลายบัญชีโดยคั่นด้วยเครื่องหมายจุลภาค `,`) |
-| `AUTH_COOKIE_SECRET` | คีย์สุ่มสำหรับลงนาม `HttpOnly` Session Cookie (เก็บใน `.env.local` เท่านั้น) |
-| `BRAIN_PG_HOST` / `BRAIN_PG_PORT` | โฮสต์และพอร์ตของ PostgreSQL 18 `pgvector` สำหรับสมอง BC (`127.0.0.1` / `5446`) |
-| `BRAIN_PG_DB` / `BRAIN_PG_USER` / `BRAIN_PG_PASSWORD` | ชื่อฐานข้อมูล, ผู้ใช้ และรหัสผ่านของ `bccallcenter-pg` (เก็บใน `.env.local` เท่านั้น) |
-| `BRAIN_PG_ENABLED` | เปิด/ปิด Hybrid Vector Search (`true` / `false`; fail-soft ไปใช้ BM25 ใน RAM อัตโนมัติหากปิด) |
-| `BRAIN_EMBED_URL` / `BRAIN_EMBED_MODEL` | Endpoint และโมเดล Embedding ของ Ollama โลคอล (`http://127.0.0.1:11434/api/embed`, `bge-m3:latest`) |
-| `PUBLIC_SITE_SSH` | ปลายทาง SSH (`user@host`) ของเครื่องที่รัน Caddy สำหรับ Reverse SSH Tunnel ของเว็บสาธารณะ (พอร์ต `13000` ฝั่งปลายทาง → `3000` ในเครื่องนี้; ต้องเข้าได้ด้วย SSH key โดยไม่ถามรหัส; เว้นว่าง = ไม่เปิด tunnel; เก็บใน `.env.local` เท่านั้น) |
+| `SIP_HOST` / `SIP_FAILOVER_HOST` / `SIP_PORT` | Hostname/IP และพอร์ตของ SIP Server (ค่าเริ่มต้น `5060`) |
+| `SIP_USER` / `SIP_PASSWORD` / `SIP_MAX_LINES` | ข้อมูลบัญชี SIP Trunk และจำนวนคู่สายสูงสุด (ค่าเริ่มต้น `5`) |
+| `PORT` / `JARVIS_URL` / `AUTO_ANSWER_AI` | พอร์ตเว็บ (`3000`), Endpoint J.A.R.V.I.S (`http://127.0.0.1:7861`), เปิด AI รับสายอัตโนมัติ (`true`) |
+| `OLLAMA_BASE_URL` / `OLLAMA_MODEL` / `OLLAMA_API_KEY` | Endpoint Ollama Cloud (`https://ollama.com`), โมเดล (`deepseek-v4.1-flash`) และ API Key |
+| `GOOGLE_CLIENT_ID` / `ADMIN_EMAIL` / `ADMIN_EMAILS` | Google OAuth Web Client ID และรายการอีเมลผู้ดูแลระบบ (คั่นหลายบัญชีด้วย `,`) |
+| `AUTH_COOKIE_SECRET` | คีย์สุ่ม 64 ตัวอักษรสำหรับลงนาม `HttpOnly` Session Cookie |
+| `BRAIN_PG_HOST` / `BRAIN_PG_PORT` / `BRAIN_PG_DB` / `BRAIN_PG_USER` / `BRAIN_PG_PASSWORD` | การเชื่อมต่อ PostgreSQL 18 `pgvector` (`127.0.0.1` / `5446` / `bccallcenter_brain`) |
+| `BRAIN_PG_ENABLED` / `BRAIN_EMBED_URL` / `BRAIN_EMBED_MODEL` | เปิด Hybrid Vector Search (`true`) + Ollama Local (`http://127.0.0.1:11434/api/embed`, `bge-m3:latest`) |
+| `QUALITY_REVIEW_INTERVAL_MS` | รอบตรวจคุณภาพสายอัตโนมัติ (ค่าเริ่มต้น `300000` = 5 นาที) |
+| `PUBLIC_SITE_SSH` | (ทางเลือก) ปลายทาง SSH tunnel (`user@host`) สำหรับเผยแพร่เว็บผ่าน reverse proxy |
 
-### 2. ตั้งค่า J.A.R.V.I.S (`jarvis/.env`)
-คัดลอก `jarvis/.env.example` เป็น `jarvis/.env` แล้วใส่ `DEEPSEEK_API_KEY` (และเตรียมโฟลเดอร์โมเดลใน `jarvis/models/`):
+### 2. ตั้งค่าฝั่ง J.A.R.V.I.S (`jarvis/.env`)
 
 ```env
-DEEPSEEK_API_KEY=your_deepseek_api_key_here
+DEEPSEEK_API_KEY=your_ollama_cloud_or_deepseek_api_key_here
 TTS_PROVIDER=auto
 ELEVENLABS_API_KEY=your_elevenlabs_api_key_here
-ELEVENLABS_VOICE_ID=H9eYlNHpm1vah6PPgYAk
+ELEVENLABS_VOICE_ID=your_elevenlabs_voice_id_here
 ELEVENLABS_MODEL_ID=eleven_v4_turbo
 ELEVENLABS_ECONOMY_MODE=true
 TTS_CACHE_MAX_MB=2000
@@ -158,54 +162,73 @@ PUBLIC_SSH=
 
 ---
 
-## Dependencies & Usage
+## Dependencies & Usage (วิธีติดตั้งและใช้งาน)
+
+### เตรียม Local Models บนเครื่อง
+1. ติดตั้ง [Ollama](https://ollama.com) แล้วดึงโมเดล Embedding โลคอล:
+   ```bash
+   ollama pull bge-m3:latest
+   ```
+2. เตรียมโฟลเดอร์โมเดล STT โลคอลใน `jarvis/models/` (ไม่ถูก commit ลง Git):
+   - `jarvis/models/typhoon-whisper-turbo-ct2/` (`typhoon-ai/typhoon-whisper-turbo` รูปแบบ CTranslate2)
+   - `jarvis/models/openthai2_asr_fp32/` (`iapp/OpenThai2.0-ASR-Streaming-ONNX` ประกอบด้วย `encoder.onnx`, `decoder_joint.onnx`, `tokens.txt`)
+   - โมเดล `mobiuslabsgmbh/faster-whisper-large-v3-turbo` และ `hotdogs/omnivoice-thai` จะโหลดจาก Hugging Face cache โดยอัตโนมัติเมื่อเปิดใช้งาน
+
+### รันระบบและชุดทดสอบ
 
 ```bash
-# 1. สตาร์ท PostgreSQL 18 pgvector สำหรับสมอง BC และสร้างดัชนี + ทดสอบ 30 คำถาม
+# 1. สตาร์ท PostgreSQL 18 pgvector สำหรับสมอง BC และสร้างดัชนี + ทดสอบ Benchmark
 docker compose --env-file .env.local -f docker-compose.brain.yml up -d
 python scripts/sync-brain-pgvector.py --benchmark
 
-# 2. ติดตั้งและ Build ฝั่ง BC Call Center
+# 2. ติดตั้ง, ตรวจ Type และ Build ฝั่งเว็บ
 npm install
 npm run typecheck
 npm run build
 
-# 3. รัน J.A.R.V.I.S Voice Agent (เทอร์มินัลที่ 1)
-npm run jarvis
+# 3. รันชุดทดสอบความปลอดภัย, ตรวจสายประหยัด Token และคุณภาพเสียง
+node scripts/test-security-and-audio.mjs
+node scripts/test-quality-review.mjs
+python scripts/test-language-rules.py
+python scripts/test-barge-in.py
 
-# 4. รันระบบ BC Call Center (เทอร์มินัลที่ 2)
+# 4. เปิดระบบ J.A.R.V.I.S (เทอร์มินัลที่ 1) และ BC Call Center Server (เทอร์มินัลที่ 2)
+npm run jarvis
 npm run start
 
-# 5. (ทางเลือกแทนข้อ 3-4) เปิด/รีสตาร์ททั้งสองบริการแบบเบื้องหลังเมื่อไม่มีสายค้าง แล้วตรวจ HTTP 200
+# 5. (ทางเลือกสำหรับ Production) รีสตาร์ทเบื้องหลังเฉพาะตอนไม่มีสายค้าง แล้วตรวจ HTTP 200
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-services.ps1 -Target all
 
-# 6. วิเคราะห์คุณภาพสายจากไฟล์เสียงที่อัดไว้
+# 6. วิเคราะห์คุณภาพสายจากไฟล์เสียง Stereo WAV ย้อนหลัง
 node scripts/wav-analyze.mjs <sessionId> --transcribe
 
-# 7. ตั้งให้ระบบเปิดเองหลังเข้า Windows (ทำครั้งเดียว ไม่ต้องใช้สิทธิ์ผู้ดูแล)
+# 7. ติดตั้ง Autostart และ Watchdog 24 ชม. บน Windows (ไม่ต้องใช้สิทธิ์ผู้ดูแล)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1 -Install
-
-# 8. เปิดระบบเฝ้าระวัง 24 ชม. (ตรวจทุก 2 นาที และกู้คืนอัตโนมัติเฉพาะตอนไม่มีสายค้าง)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/watchdog.ps1 -Install
 ```
 
 ---
 
-## Limitations & Security Notes
+## Security & Privacy Architecture (มาตรการปกป้องความลับ)
+
+1. **Server-Side Viewer Masking 100% (`lib/auth.mjs`)**: ผู้ชมทั่วไปที่ยังไม่ล็อกอินแอดมินจะได้รับเฉพาะข้อมูลที่ผ่านการคัดกรองฝั่งเซิร์ฟเวอร์แล้ว — ปกปิดเบอร์โทร (`•••-•••-••#01`), ชื่อ/บริษัทลูกค้า, โน้ต CRM, อีเมล, Public IP, ชื่อ Host SIP Trunk และบล็อกการเข้าถึง `/api/recordings/*`, WebRTC/RTP Audio รวมถึงทุก Write API (`403 Forbidden`)
+2. **2-Layer Knowledge Zone Isolation**: บังคับ `audience = 'user'` ทั้งระดับ SQL ใน `pgvector` และระดับ In-Memory สำหรับสายลูกค้าและโหมดผู้ชม ป้องกันไม่ให้โน้ตเทคนิค (`dev`) หลุดออกภายนอก
+3. **Loopback-Only Internal Controls**: ปิด Endpoint ภายใน (`/api/internal/idle`, `/api/internal/sip-reregister`) ให้เรียกได้เฉพาะ `127.0.0.1` แบบไม่ผ่าน Proxy เท่านั้น
+4. **Zero Secrets in Git**: กัน `.env*`, `jarvis/.env`, `jarvis/models/`, `jarvis/sessions/`, `jarvis/cache/`, `data/`, และ `livekit-voice-ai/.env` ออกจาก Git ผ่าน `.gitignore` พร้อมสแกนทุกไฟล์และทุกภาพหน้าจอก่อน Push เสมอ
+
+## Limitations
 - เบราว์เซอร์ต้องกดปุ่ม **เปิดเสียง/ไมค์** 1 ครั้ง (หรือกด **รับสายแทน AI**) เพื่อขอสิทธิ์ไมโครโฟนและปลดล็อก Autoplay Policy
-- ไฟล์ความลับและข้อมูล runtime ทั้งหมด (`.env.local`, `jarvis/.env`, `jarvis/models/`, `jarvis/.venv/`, `jarvis/sessions/`, `livekit-voice-ai/.env`, `livekit-voice-ai/asterisk/pjsip.conf`, `data/`) ถูกกันออกจาก Git ผ่าน `.gitignore`
-- ไม่มีรหัสผ่าน, API Key, Public IP หรือเบอร์มือถือส่วนตัวฝังในซอร์สโค้ดหรือภาพหน้าจอที่อยู่ใน Repository
-- ระบบเปิดเองหลัง **เข้าสู่ระบบ Windows** (Scheduled Task แบบ At log on) ไม่ใช่ตั้งแต่เปิดเครื่อง: ถ้าเครื่องรีบูตแล้วค้างที่หน้าล็อกอิน บริการจะยังไม่ขึ้นจนกว่าจะมีการเข้าใช้งาน
+- งานตั้งเวลา `BC Call Center Autostart` ทำงานแบบ At log on หลังเข้าสู่ระบบ Windows หากเครื่องรีบูตแล้วค้างหน้าจอล็อกอิน บริการจะเริ่มทำงานเมื่อเข้าสู่ระบบแล้ว
 
 ---
 
 ## Credits & Open-Source Attribution
 ระบบนี้พัฒนาต่อยอดและผสานการทำงานร่วมกับโครงการโอเพ่นซอร์สชั้นนำดังนี้:
-- **Repository หลัก**: [jaturapornchai/bccallcenter](https://github.com/jaturapornchai/bccallcenter)
-- **Web Framework**: [Next.js](https://github.com/vercel/next.js)
+- **Repository**: [jaturapornchai/sipcallcenter](https://github.com/jaturapornchai/sipcallcenter) · [jaturapornchai/bccallcenter](https://github.com/jaturapornchai/bccallcenter)
+- **Web Framework**: [Next.js](https://github.com/vercel/next.js) & [React](https://react.dev)
 - **Node.js WebRTC Bridge**: [werift-webrtc](https://github.com/shinyoshiaki/werift-webrtc)
 - **Real-time Voice Transport**: [FastRTC](https://github.com/gradio-app/fastrtc) & [LiveKit Agents](https://github.com/livekit/agents)
-- **Speech-to-Text (STT)**: [Faster-Whisper](https://github.com/SYSTRAN/faster-whisper)
-- **Multilingual Text-to-Speech (TTS)**: [k2-fsa/OmniVoice](https://github.com/k2-fsa/OmniVoice)
-- **LLM & Post-Call QA**: [Ollama](https://github.com/ollama/ollama) (DeepSeek & `bge-m3` Embeddings)
+- **Local Speech-to-Text (STT)**: [Typhoon Whisper Turbo](https://huggingface.co/typhoon-ai/typhoon-whisper-turbo), [OpenThai 2.0 ASR Streaming ONNX](https://huggingface.co/iapp/OpenThai2.0-ASR-Streaming-ONNX), [Faster-Whisper](https://github.com/SYSTRAN/faster-whisper) & [Silero VAD](https://github.com/snakers4/silero-vad)
+- **Text-to-Speech (TTS)**: [ElevenLabs](https://elevenlabs.io) & [k2-fsa/OmniVoice](https://github.com/k2-fsa/OmniVoice) (`hotdogs/omnivoice-thai`)
+- **LLM & Embeddings**: [Ollama](https://github.com/ollama/ollama) (DeepSeek & Local `bge-m3`)
 - **Thai NLP & Vector Search**: [PyThaiNLP](https://github.com/PyThaiNLP/pythainlp) & [pgvector](https://github.com/pgvector/pgvector) (PostgreSQL 18 HNSW + GIN)
