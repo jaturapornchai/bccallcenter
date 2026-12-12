@@ -337,9 +337,8 @@ class BrainPgVectorStore:
             return embs
         except httpx.TimeoutException as e:
             self._embed_timeout_streak += 1
-            if self._embed_timeout_streak >= 3:
-                self._embed_fail_until = now + 10.0
-                self._embed_timeout_streak = 0
+            # Fail fast to in-RAM BM25 for 12s while background warmup reloads bge-m3 (avoids 2 back-to-back timeouts in one turn)
+            self._embed_fail_until = now + 12.0
             log.warning("BC Brain embed timeout (%s)", type(e).__name__)
             self.warmup_async()
             return None
