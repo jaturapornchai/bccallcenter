@@ -107,7 +107,8 @@ def masked(text):  # customers' phone/tax/account numbers stay out of the server
 EXAMPLE_ASK = re.compile(r"ตัวอย่าง|สมมติ|ตาราง\S{0,4}คำนวณ")
 # log 2026-11-09: a plain "50 หาร 0.5 บวก 50" got no calc and ended on CUT_ALL. Checked on masked() words, so a
 # phone's dashes are no sum. ponytail: "ลบ 3 รายการ" or a date 10/11 costs one wasted calc round
-SUM_ASK = re.compile(r"\d\s*(?:บวก|ลบ|คูณ|หาร)|(?:บวก|ลบ|คูณ|หาร)\s*\d|\d\s*[-+*/x×]\s*\d")
+_TH_NUM_TOK = r"(?:\d|ศูนย์|หนึ่ง|เอ็ด|สอง|ยี่|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ|ร้อย|พัน|หมื่น|แสน|ล้าน)"
+SUM_ASK = re.compile(rf"{_TH_NUM_TOK}\s*(?:บวก|ลบ|คูณ|หาร)|(?:บวก|ลบ|คูณ|หาร)\s*{_TH_NUM_TOK}|\d\s*[-+*/x×]\s*\d")
 # topics whose worked example genuinely computes numbers (costing, tax, offset, discount); non-math topics (warehouse/location,
 # menu workflow, SQL) skip forced round-0 calc (~1.2 s faster) and pick tree/flow/case/SQL examples instead of fake sums
 CALC_ASK = re.compile(r"คำนวณ|ต้นทุน|ถัวเฉลี่ย|เฉลี่ย|ไฟโฟ|fifo|(?<!ใบกำกับ)ภาษี|vat|หัก\s*ณ|ส่วนลด|ดอกเบี้ย|ค่าเสื่อม|กำไร|ขาดทุน|"
@@ -858,6 +859,8 @@ def transcribe_final(audio):
         picked = ear1
         if cid:
             LAST_ALT_HEARD[cid] = []
+            if cid in PENDING_LANG_CONFIRM and script_e1 == PENDING_LANG_CONFIRM.get(cid) and det_lang == "th":
+                CALL_LAST_STT_LANG[cid] = (script_e1, max(det_prob, LANG_SURE_PROB))
         dt = time.perf_counter() - t_stt
         log.info(
             "TRIPLE-EAR-MULTI (%.2fs | req=%s det=%s %.0f%% script=%s) picked=%s",
@@ -2961,6 +2964,7 @@ _CALL_META_ASK_RE = re.compile(
 )
 _CLOSING_ONLY_RE = re.compile(
     r"(?:ไม่มีอะไรแล้ว|แค่นี้(?:แหละ|ก่อน)|ขอบคุณ(?:มาก)?(?:นะ)?(?:ครับ|ค่ะ|คะ).*ไม่มีอะไร|"
+    r"(?:เดี๋ยว|ไว้)?ค่อยโทรมา(?:ถาม|คุย)?ใหม่|"
     r"(?:โอเค|ขอบคุณ|ได้(?:เลย)?).*(?:เดี๋ยว|จะ).*?(?:เข้า)?ไป(?:ลอง|ทดลอง|ดู))"
 )
 _BOILERPLATE_CTX_RE = re.compile(
@@ -3913,7 +3917,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             # force calc only when the turn asks for/needs math; on phone calls (no screen table), only force on explicit math sums (~1.5s faster)
             prev_kb = any(m["role"] == "assistant" and C.SCREEN_MARK in m["content"] for m in eff_history[-2:])
             need_calc = (
-                bool(SUM_ASK.search(masked(heard)))
+                bool(SUM_ASK.search(masked(f"{heard} {query}")))
                 if phone_mode_turn
                 else bool(EXAMPLE_ASK.search(heard) or SUM_ASK.search(masked(heard))
                           or (read and CALC_ASK.search(heard if prev_kb else f"{heard} {query}")))
