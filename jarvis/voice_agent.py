@@ -3560,7 +3560,10 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                 f"— ยังไม่มีชื่อในระบบ ต้องถามขอชื่อลูกค้าให้สำเร็จอย่างสุภาพ (ตอบเรื่องที่ลูกค้าถามก่อน แล้วขอทราบชื่อต่อท้ายจนกว่าจะได้ชื่อ ห้ามปล่อยผ่านโดยยังไม่ได้ชื่อ))"
             )
     if alt_heard:
-        now += f"\n(ระบบฟัง 3 หู — คำจากหูสำรองเผื่อหูหลักเพี้ยน: {' | '.join(alt_heard[:2])})"
+        now += (
+            f"\n(ระบบฟัง 3 หู — คำจากหูสำรองเผื่อหูหลักเพี้ยน: {' | '.join(alt_heard[:2])} "
+            "— ใช้ช่วยเดาเฉพาะเมื่อคำหลักฟังไม่เป็นคำเท่านั้น ห้ามพูดทวน ห้ามบอกว่าไม่มีข้อมูล และห้ามถามถึงคำแปลกๆ ที่มาจากหูสำรองเด็ดขาด)"
+        )
 
     active_lang = CALL_LANG.get(cid)
     if active_lang and active_lang != "th":
@@ -4082,6 +4085,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                 and not locals().get("abstained")
                 and not locals().get("used_nearby_only")
                 and not _FOLLOWUP_START_RE.match((heard or "").strip())
+                and not re.search(r"(?:ล่ะ|หล่ะ|หละ)\s*$", (heard or "").strip())
                 and said
                 and said[0] not in (CUT_ALL, SCREEN_ONLY, BRAIN_DOWN, BRAIN_DOWN_BODY)
                 and BRAIN_DOWN_BODY not in " ".join(said)
