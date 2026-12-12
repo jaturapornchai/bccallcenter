@@ -3651,6 +3651,8 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             now += f"\n(ผลจาก web_search ตอนนี้: {(yield from dispatch([('web_search', {'query': heard})], said, turn, tools))[0]})"
         elif heard and (FAST_CHAT.match(heard.strip()) or MULTILANG_FAST_CHAT.match(heard.strip())):  # bare hello/thanks/hold: answer right away (~0.9 s faster, no wasted search)
             pass
+        elif heard and on_phone() and re.search(r"(?:วันที่(?:เท่าไหร่|ไหร่|อะไร)|วันอะไร|กี่โมง)", heard) and not _REAL_Q_OR_PRODUCT_RE.search(heard):
+            pass  # pure date/time question already supplied by clock_note(): skip brain search & avoid dragging previous topic
         elif heard and on_phone() and _is_non_search_phone_turn(heard, detected_name, history, name_corrected=name_corrected, current_name=c_name):
             pass  # name intro/repeat, bare ack, caller-meta question, closing, or pure callback confirm/request: 0ms wait filler / 0 MCP call
         elif heard and not on_phone() and not stay_topic and (wording := search_words(history, heard))[1] and not was:  # off the topic, maybe misheard: ask, search nothing
