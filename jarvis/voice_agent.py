@@ -234,6 +234,7 @@ _DEFAULT_TRANSCRIBE = transcribe
 
 CALL_LANG: dict[str, str | None] = {}  # webrtc_id -> ISO lang code ("th","en","zh","ja","ko","lo","my","vi","km") or None (auto)
 CALL_CONTEXT: dict[str, str] = {}  # webrtc_id -> initial CRM/caller context injected without extra LLM turn
+CALL_SKIP_GREET: set[str] = set()  # webrtc_id -> skip startup greeting on seamless mid-call handoff
 CALL_CALLER_META: dict[str, dict] = {}  # webrtc_id -> {"phone", "name", "company", "totalCalls", "lastTopic"}
 LAST_WAIT_AT: dict[str, float] = {}  # webrtc_id -> monotonic ts of last wait filler (avoid repetitive cues)
 PENDING_LANG_CONFIRM: dict[str, str] = {}  # webrtc_id -> detected other language awaiting caller confirmation
@@ -4189,6 +4190,11 @@ def greet(*_, public=False):
     if cid and cid not in CALL_LANG:
         CALL_LANG[cid] = "th"
     cur_lang = CALL_LANG.get(cid) or "th"
+    if cid and cid in CALL_SKIP_GREET:
+        CALL_SKIP_GREET.discard(cid)
+        log.info("GREET (%s): skipped (seamless mid-call handoff)", cid)
+        yield AdditionalOutputs({"kind": "done"})
+        return
 
     # Returning phone caller: greet warmly by name & last topic from phone/CRM lookup!
     meta = CALL_CALLER_META.get(cid) or {}
@@ -4877,6 +4883,8 @@ def make_app(stream, public=False):
             return JSONResponse({"error": "unsupported language"}, status_code=400)
         if isinstance(init_ctx, str) and init_ctx.strip():
             CALL_CONTEXT[call] = init_ctx.strip()[:800]
+        if body.get("skip_greeting"):
+            CALL_SKIP_GREET.add(call)
         if isinstance(caller_meta, dict) or caller_phone:
             raw_meta = dict(caller_meta) if isinstance(caller_meta, dict) else {}
             cur_call_lang = CALL_LANG.get(call)
