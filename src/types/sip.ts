@@ -156,6 +156,27 @@ export interface CallAnalysis {
   error?: string;
 }
 
+export interface CallCostItem {
+  key: string;
+  label: string;
+  detail: string;
+  microThb: string;
+  thb: string;
+}
+
+export interface CallCost {
+  currency: "THB";
+  scale: number;
+  fxUsdToThb: string;
+  engine: AiVoiceMode;
+  accuracy: "exact" | "estimated";
+  totalMicroThb: string;
+  totalThb: string;
+  totalThbExact: string;
+  items: CallCostItem[];
+  calculatedAt: string;
+}
+
 export interface CallerSession {
   id: string;
   startedAt: string;
@@ -163,11 +184,13 @@ export interface CallerSession {
   durationSec?: number;
   status?: string;
   direction: "inbound" | "outbound";
+  aiEngine?: AiVoiceMode;
   messages: CallerMessage[];
   hasRecording?: boolean;
   recordingDurationSec?: number;
   analysisStatus?: "idle" | "analyzing" | "done" | "error";
   analysis?: CallAnalysis | null;
+  cost?: CallCost | null;
 }
 
 export interface CallerRecord {
@@ -187,11 +210,13 @@ export interface CallLogEntry {
   durationSec: number;
   status: string;
   direction: "inbound" | "outbound";
+  aiEngine?: AiVoiceMode;
   messages: CallerMessage[];
   hasRecording?: boolean;
   recordingDurationSec?: number;
   analysisStatus: "idle" | "analyzing" | "done" | "error";
   analysis: CallAnalysis | null;
+  cost?: CallCost | null;
 }
 
 export interface TrunkStatus {

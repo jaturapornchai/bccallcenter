@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock3,
+  Coins,
   Copy,
   Flame,
   Headset,
@@ -27,7 +28,7 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import type { CallAnalysis, CallLogEntry, CallerMessage } from "@/types/sip";
+import type { CallAnalysis, CallCost, CallLogEntry, CallerMessage } from "@/types/sip";
 import { AudioEqualizer, SignalRadar, callStatusMeta, formatDateTime, formatPhone, formatSeconds } from "@/components/LineCard";
 
 type Tone = "in" | "ai" | "live" | "held" | "idle" | "danger";
@@ -262,6 +263,48 @@ function AnalysisBody({ analysis }: { analysis: CallAnalysis }) {
         <span className="tabular-nums">{formatDateTime(analysis.analyzedAt)}</span>
       </p>
     </div>
+  );
+}
+
+function CallCostCard({ cost }: { cost: CallCost }) {
+  const isGemini = cost.engine === "gemini_live";
+  return (
+    <section className="cc-inset tone-in p-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex items-center gap-1.5 text-xs font-semibold leading-none cc-text">
+          <Coins className="h-3.5 w-3.5" />
+          <span>ค่าใช้จ่ายการโทรสายนี้ (บาท)</span>
+          <span className={`cc-chip h-5 px-2 text-[10px] ${cost.accuracy === "exact" ? "tone-in" : "tone-idle"}`}>
+            {cost.accuracy === "exact" ? "วัดจริงจาก Token" : "ประมาณการ"}
+          </span>
+        </div>
+        <div className="inline-flex items-baseline gap-1.5 font-mono leading-none tabular-nums">
+          <span className="text-xl font-bold cc-ink">฿{cost.totalThb}</span>
+          <span className="text-[11px] cc-dim">(฿{cost.totalThbExact})</span>
+        </div>
+      </div>
+
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] cc-dim">
+        <span className={`cc-chip h-5 px-2 text-[10px] ${isGemini ? "tone-ai" : "tone-live"}`}>
+          {isGemini ? "Gemini Live 4 • Full-Duplex" : "J.A.R.V.I.S Hybrid"}
+        </span>
+        <span>อัตราอ้างอิง $1 = ฿{cost.fxUsdToThb}</span>
+      </div>
+
+      {Array.isArray(cost.items) && cost.items.length > 0 && (
+        <div className="mt-2.5 space-y-1.5 border-t pt-2.5" style={{ borderColor: "var(--cc-border)" }}>
+          {cost.items.map((item) => (
+            <div key={item.key} className="flex items-center justify-between gap-2 text-xs">
+              <div className="min-w-0">
+                <span className="font-medium cc-text">{item.label}</span>
+                {item.detail && <span className="ml-1.5 text-[11px] cc-dim">({item.detail})</span>}
+              </div>
+              <span className="shrink-0 font-mono font-semibold tabular-nums cc-text">฿{item.thb}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -504,6 +547,19 @@ export function CallQaDrawer({
                 <span className="tabular-nums">{formatDateTime(log.startedAt)}</span>
               </span>
               <span className="cc-chip tone-idle font-mono tabular-nums">คุย {formatSeconds(log.durationSec)}</span>
+              {log.cost && (
+                <span
+                  className="cc-chip tone-in font-mono tabular-nums"
+                  title={
+                    log.cost.accuracy === "exact"
+                      ? `ค่าใช้จ่ายจริงจาก Token: ฿${log.cost.totalThbExact}`
+                      : `ค่าใช้จ่ายประมาณการ: ฿${log.cost.totalThbExact}`
+                  }
+                >
+                  <Coins className="h-3 w-3" />
+                  <span>฿{log.cost.totalThb}</span>
+                </span>
+              )}
               <span className="cc-chip tone-held">
                 <span>ลูกค้าโทรมาแล้ว</span>
                 <span className="tabular-nums">{log.callerTotalCalls}</span>
@@ -517,6 +573,8 @@ export function CallQaDrawer({
         </header>
 
         <div className="cc-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          {log.cost && <CallCostCard cost={log.cost} />}
+
           {/* Dual-Channel Call Recording Player (Admin-only) */}
           {log.hasRecording && (
             <section className="cc-inset p-3.5">

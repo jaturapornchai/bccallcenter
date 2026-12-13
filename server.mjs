@@ -15,6 +15,7 @@ import {
   verifySessionFromCookieHeader,
 } from "./lib/auth.mjs";
 import { LocalBrainStore } from "./lib/brain-store.mjs";
+import { summarizeCallCosts } from "./lib/call-cost.mjs";
 import { getRecordingPath } from "./lib/call-recorder.mjs";
 import { QualityReviewStore } from "./lib/quality-review-store.mjs";
 import { runQualityReviewCycle } from "./lib/quality-reviewer.mjs";
@@ -475,6 +476,8 @@ app.prepare().then(async () => {
           count,
         }));
 
+      const costSummary = summarizeCallCosts(allLogs, Number(cacheStats?.tts?.chars_saved || 0));
+
       return sendJson(res, 200, {
         ok: true,
         generatedAt: now.toISOString(),
@@ -492,6 +495,7 @@ app.prepare().then(async () => {
           openTickets: crmState.stats.openTickets,
           taughtFaqs: taughtCount,
         },
+        costSummary,
         dailyTrend: Array.from(dailyMap.values()),
         sentiments,
         topTopics,

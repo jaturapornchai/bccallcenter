@@ -13,6 +13,7 @@
 - **Dual Role — พนักงานขาย + Call Center ในตัวเดียว**: คุยแบบธรรมชาติเป็นกันเอง ตอบตรงเป้าหมายตั้งแต่ประโยคแรก (ฟันธง/จำนวน/ราคา/ชื่อเมนู + รหัสเมนู 4 หลักครบถ้วน) ภายใต้กฎเหล็ก **ห้ามเดา ห้ามมั่ว ห้ามแต่งเติมข้อเท็จจริงเอง** ตรวจทานทุกประโยคด้วย `DeepSeekJudge` + `grounding.py`
 - **สนทนา 6 ภาษาอัตโนมัติ (`ไทย / ลาว / อังกฤษ / จีน / ญี่ปุ่น / เกาหลี`)**: จดจำภาษาประจำเบอร์ใน CRM (`preferredLanguage`), หนึ่งสายหนึ่งภาษา, เปลี่ยนภาษาเฉพาะเมื่อถามยืนยันและลูกค้าตอบรับชัดเจน (หรือเมื่อผู้ดูแลกดสลับภาษาบนหน้าจอ)
 - **Embedded Local BC Brain (`390` โน้ต, `252` โน้ตโซนลูกค้า, `735` เมนู 4 หลัก `1001–9070`, `3,332` Vector Chunks)**: อ่านตรงจาก `bcbrain/vault/` เข้า RAM พร้อม hot-reload โดย **ไม่ผ่าน MCP HTTP API**, ตัดคำไทยด้วย `PyThaiNLP` + พจนานุกรมเฉพาะทางบัญชี ~160+ คำ และค้นแบบ Hybrid RRF บน PostgreSQL 18 `pgvector` + ล็อกโซน `audience: "user"` 2 ชั้น (SQL + In-Memory) ไม่ให้หลุดชื่อตาราง/โค้ดภายใน
+- **ระบบคำนวณค่าใช้จ่ายต่อครั้งเป็นเงินบาท (THB) ระดับบัญชี (`lib/call-cost.mjs`)**: ใช้เลขจำนวนเต็ม `BigInt` (`micro-THB = 10^-6 บาท`) ไม่ใช้ binary float, จับ `usageMetadata` รายเทิร์นจริงจาก Gemini Live 4 (`Audio In/Out`, `Text`, `Thoughts`), นับตัวอักษร TTS/Cache และ Token วิเคราะห์ QA พร้อมแยกรายการชัดเจนต่อสายในแท็บ `บันทึก QA`, `CallQaDrawer` และแดชบอร์ด `สถิติ & ROI`
 - **ระบบพัฒนาตัวเองอัตโนมัติ & ประหยัด Token 3 ระดับ**: ตรวจสายใหม่ทุก 5 นาที + `Brain Miss Log` พร้อมแจ้งหัวข้อที่ยังขาดข้อมูลบนหน้าแรก (`JeadInfoRequestPanel.tsx`) ให้ผู้ดูแลตอบสอนกลับเข้าสมอง BC และ `QA_CACHE` ได้ในคลิกเดียว
 
 ---
@@ -117,7 +118,7 @@ flowchart LR
 - `lib/sip-engine.mjs` + `lib/g711.mjs` + `lib/call-recorder.mjs` — SIP UDP Trunk (5 คู่สาย), Outbound 20ms RTP Pacer, ITU-T G.711 μ-law, อัดเสียง Dual-Channel WAV 8kHz และ Trigger Post-Call QA
 - `lib/jarvis-bridge.mjs` — WebRTC Bridge (`werift`, PCMU/8000), Fast Barge-in และซิงก์ภาษา (`POST /language`)
 - `lib/gemini-live-bridge.mjs` — Full-Duplex Native Audio Bridge สำหรับ **Gemini Live 4 (`models/gemini-4-live`)**, DSP Resampler `8kHz PCMU ↔ 16kHz/24kHz PCM16`, Server-Side Barge-in (`START_OF_ACTIVITY_INTERRUPTS`), `sessionResumption` และ Tool Dispatch เข้าสมอง BC โซนลูกค้า (`search_bc_brain`, `lookup_menu`, `leave_message`, `set_caller_profile`)
-- `lib/crm-store.mjs` + `lib/call-memory.mjs` — ฐานข้อมูล CRM โลคอล (Customer 360°, ภาษาประจำเบอร์, รวม Callback Ticket เบอร์เดียวกัน) และประวัติการคุยรายเบอร์
+- `lib/crm-store.mjs` + `lib/call-memory.mjs` + `lib/call-cost.mjs` — ฐานข้อมูล CRM โลคอล (Customer 360°, ภาษาประจำเบอร์, รวม Callback Ticket เบอร์เดียวกัน), ประวัติการคุยรายเบอร์ และตัวคำนวณต้นทุนต่อสายเป็นเงินบาท (`BigInt micro-THB`)
 - `lib/call-analyzer.mjs` — วิเคราะห์หลังวางสายผ่าน Ollama Cloud (`deepseek-v4.1-flash`) พร้อมฟิลด์ `missingInfo` ในรอบเดียว
 - `lib/quality-review-store.mjs` + `lib/quality-reviewer.mjs` — ตัวตั้งเวลาตรวจคุณภาพสายใหม่ทุก 5 นาทีแบบประหยัด Token 3 ระดับ (`reused_qa` / `trivial_skip` / `clean_qa_skip` / `auditBatchSessions`) + `Brain Miss Log`
 - `lib/brain-store.mjs` + `lib/brain-pgvector.mjs` — คลังความรู้ **สมอง BC** ฝั่ง Node.js (Hot-Reload + Hybrid RRF ผ่าน `pgvector` + ล็อกโซน `user` สำหรับผู้ชม)
@@ -140,6 +141,7 @@ flowchart LR
 | `SIP_USER` / `SIP_PASSWORD` / `SIP_MAX_LINES` | ข้อมูลบัญชี SIP Trunk และจำนวนคู่สายสูงสุด (ค่าเริ่มต้น `5`) |
 | `PORT` / `JARVIS_URL` / `AUTO_ANSWER_AI` | พอร์ตเว็บ (`3000`), Endpoint J.A.R.V.I.S (`http://127.0.0.1:7861`), เปิด AI รับสายอัตโนมัติ (`true`) |
 | `AI_VOICE_MODE` / `GEMINI_LIVE_API_KEY` / `GEMINI_LIVE_MODEL` / `GEMINI_LIVE_VOICE` | โหมดเสียงเริ่มต้น (`jarvis` หรือ `gemini_live` Full-Duplex), API Key, รุ่นโมเดล (`gemini-4-live`) และเสียงพูด (`Orus`) |
+| `COST_USD_TO_THB` / `COST_SIP_PER_MIN_THB` | อัตราแลกเปลี่ยนบาท/ดอลลาร์ (`34.00`) และค่าเช่าคู่สายเฉลี่ยต่อนาทีสำหรับคำนวณค่าใช้จ่ายต่อสาย (ค่าเริ่มต้น `0.00`) |
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` / `OLLAMA_API_KEY` | Endpoint Ollama Cloud (`https://ollama.com`), โมเดล (`deepseek-v4.1-flash`) และ API Key |
 | `GOOGLE_CLIENT_ID` / `ADMIN_EMAIL` / `ADMIN_EMAILS` | Google OAuth Web Client ID และรายการอีเมลผู้ดูแลระบบ (คั่นหลายบัญชีด้วย `,`) |
 | `AUTH_COOKIE_SECRET` | คีย์สุ่ม 64 ตัวอักษรสำหรับลงนาม `HttpOnly` Session Cookie |
@@ -192,7 +194,8 @@ npm install
 npm run typecheck
 npm run build
 
-# 3. รันชุดทดสอบความปลอดภัย, Gemini Live 4 Full-Duplex, ตรวจสายประหยัด Token และคุณภาพเสียง
+# 3. รันชุดทดสอบความปลอดภัย, ค่าใช้จ่ายบาท, Gemini Live 4 Full-Duplex, ตรวจสายประหยัด Token และคุณภาพเสียง
+node scripts/test-call-cost.mjs
 node scripts/test-gemini-live.mjs
 node scripts/test-security-and-audio.mjs
 node scripts/test-quality-review.mjs

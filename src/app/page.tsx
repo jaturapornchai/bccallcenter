@@ -12,6 +12,7 @@ import {
   Briefcase,
   ChevronRight,
   Clock3,
+  Coins,
   ExternalLink,
   Flame,
   History,
@@ -733,11 +734,13 @@ export default function ConsolePage() {
           durationSec: sess.durationSec ?? 0,
           status: sess.status || "answered",
           direction: sess.direction,
+          aiEngine: sess.aiEngine,
           messages: sess.messages,
           hasRecording: sess.hasRecording,
           recordingDurationSec: sess.recordingDurationSec,
           analysisStatus: sess.analysisStatus || "idle",
           analysis: sess.analysis ?? null,
+          cost: sess.cost ?? null,
         } satisfies CallLogEntry;
       }
     }
@@ -1090,11 +1093,6 @@ export default function ConsolePage() {
           />
         ) : (
           <>
-            <JeadInfoRequestPanel
-              readOnly={isReadOnly}
-              syncVersion={syncVersion}
-              onNotify={(m) => setToast(m)}
-            />
             {/* KPI telemetry */}
             <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
               <KpiTile tone="in" label="คู่สายว่าง" value={idleCount} suffix={`/ ${state.lines.length}`} meter={idleCount} icon={<Phone className="h-4 w-4" />} />
@@ -1240,6 +1238,14 @@ export default function ConsolePage() {
                   {rightTab === "history" && <HistoryList history={state.history} onSelect={viewCaller} />}
                 </div>
               </aside>
+            </div>
+
+            <div className="mt-6">
+              <JeadInfoRequestPanel
+                readOnly={isReadOnly}
+                syncVersion={syncVersion}
+                onNotify={(m) => setToast(m)}
+              />
             </div>
           </>
         )}
@@ -1657,6 +1663,22 @@ function CallLogList({ logs, onOpen }: { logs: CallLogEntry[]; onOpen: (sessionI
                 <span className="font-mono tabular-nums">{formatSeconds(log.durationSec)}</span>
                 <span>•</span>
                 <span className="tabular-nums">{log.messages.length} ข้อความ</span>
+                {log.cost && (
+                  <>
+                    <span>•</span>
+                    <span
+                      className="inline-flex items-center gap-1 font-mono font-semibold tabular-nums cc-text"
+                      title={
+                        log.cost.accuracy === "exact"
+                          ? `ค่าใช้จ่ายจริงจาก Token: ฿${log.cost.totalThbExact} ($1 = ฿${log.cost.fxUsdToThb})`
+                          : `ค่าใช้จ่ายประมาณการ: ฿${log.cost.totalThbExact} ($1 = ฿${log.cost.fxUsdToThb})`
+                      }
+                    >
+                      <Coins className="h-3 w-3 opacity-80" />
+                      <span>฿{log.cost.totalThb}</span>
+                    </span>
+                  </>
+                )}
               </span>
               {log.analysis?.topic && <span className="mt-1.5 block truncate text-xs leading-snug cc-text">{log.analysis.topic}</span>}
             </span>

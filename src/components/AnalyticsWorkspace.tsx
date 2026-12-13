@@ -40,6 +40,17 @@ interface AnalyticsData {
     openTickets: number;
     taughtFaqs: number;
   };
+  costSummary?: {
+    currency: "THB";
+    fxUsdToThb: string;
+    callCount: number;
+    exactCount: number;
+    todayCount: number;
+    totalThb: string;
+    todayThb: string;
+    avgPerCallThb: string;
+    savedByCacheThb: string;
+  };
   dailyTrend: { date: string; calls: number; answered: number; highIntent: number }[];
   sentiments: { positive: number; neutral: number; negative: number; urgent: number };
   topTopics: { topic: string; count: number }[];
@@ -293,16 +304,18 @@ export function AnalyticsWorkspace({
         <div className="cc-panel p-4">
           <div className="inline-flex items-center gap-1.5 text-xs font-medium cc-muted">
             <Coins className="h-3.5 w-3.5" />
-            <span>ประหยัดเครดิต (Cache ROI)</span>
+            <span>ค่าใช้จ่าย AI ต่อสาย (บาท)</span>
           </div>
-          <div className="mt-2.5 flex items-baseline gap-2 font-mono tabular-nums">
-            <span className="text-2xl font-bold cc-text">{(ttsCache?.chars_saved ?? 0).toLocaleString("th-TH")}</span>
-            <span className="text-xs cc-muted">ตัวอักษร TTS</span>
+          <div className="mt-2.5 flex flex-wrap items-baseline gap-2 font-mono tabular-nums">
+            <span className="text-2xl font-bold cc-text">฿{data?.costSummary?.totalThb ?? "0.00"}</span>
+            <span className="cc-chip tone-in">เฉลี่ย ฿{data?.costSummary?.avgPerCallThb ?? "0.00"}/สาย</span>
           </div>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] cc-dim">
+            <span>วันนี้ ฿{data?.costSummary?.todayThb ?? "0.00"}</span>
+            <span>•</span>
             <span className="inline-flex items-center gap-1">
               <HardDrive className="h-3 w-3" />
-              <span>{ttsCache?.files ?? 0} ไฟล์ ({ttsCache?.size_mb ?? 0} MB)</span>
+              <span>ประหยัดจากแคช ฿{data?.costSummary?.savedByCacheThb ?? "0.00"}</span>
             </span>
             <span>•</span>
             <span>QA Hit {qaCache?.hits ?? 0}</span>
