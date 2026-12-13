@@ -142,7 +142,7 @@ flowchart LR
 | `SIP_USER` / `SIP_PASSWORD` / `SIP_MAX_LINES` | ข้อมูลบัญชี SIP Trunk และจำนวนคู่สายสูงสุด (ค่าเริ่มต้น `5`) |
 | `PORT` / `JARVIS_URL` / `AUTO_ANSWER_AI` | พอร์ตเว็บ (`3000`), Endpoint J.A.R.V.I.S (`http://127.0.0.1:7861`), เปิด AI รับสายอัตโนมัติ (`true`) |
 | `AI_VOICE_MODE` / `GEMINI_LIVE_API_KEY` / `GEMINI_LIVE_MODEL` / `GEMINI_LIVE_VOICE` | โหมดเสียงเริ่มต้น (`jarvis` หรือ `gemini_live` Full-Duplex), API Key, รุ่นโมเดล (`gemini-4-live`) และเสียงพูด (`Orus`) |
-| `COST_USD_TO_THB` / `COST_SIP_PER_MIN_THB` | อัตราแลกเปลี่ยนบาท/ดอลลาร์ (`34.00`) และค่าเช่าคู่สายเฉลี่ยต่อนาทีสำหรับคำนวณค่าใช้จ่ายต่อสาย (ค่าเริ่มต้น `0.00`) |
+| `COST_USD_TO_THB` / `COST_ELEVENLABS_USD_1M_CHARS` / `COST_SIP_PER_MIN_THB` | อัตราแลกเปลี่ยนบาท/ดอลลาร์ (`34.00`), ค่า ElevenLabs (`0.00` = แพ็กเกจเหมาจ่าย และสลับไปใช้ **OmniVoice** อัตโนมัติ 30 นาทีเมื่อหมดโควต้า) และค่าเช่าคู่สายเฉลี่ยต่อนาที (`0.00`) |
 | `GEMINI_DAILY_BUDGET_THB` / `GEMINI_MONTHLY_BUDGET_THB` / `GEMINI_PER_CALL_BUDGET_THB` / `GEMINI_FREE_CREDIT_UNTIL` | เพดานงบ Gemini Live รายวัน (`50.00`), รายเดือน (`700.00`), ต่อสาย (`10.00`) หน่วยบาท (`0` = ปิดเพดาน) และวันหมดอายุเครดิตฟรี (`2027-11-15`); เมื่อถึงงบหรือหมดอายุจะสลับกลับ J.A.R.V.I.S อัตโนมัติ |
 | `GEMINI_LIVE_MAX_CALL_SEC` / `GEMINI_LIVE_IDLE_TIMEOUT_SEC` | ตัดสายอัตโนมัติเมื่อสนทนาเกิน (`600` วินาที) หรือเงียบไม่โต้ตอบ (`90` วินาที); `0` = ปิด |
 | `GEMINI_LIVE_CONTEXT_TRIGGER_TOKENS` / `GEMINI_LIVE_CONTEXT_TARGET_TOKENS` | เกณฑ์บีบอัด Sliding Window (`16000` → `8000` tokens) เพื่อกันโทเค็นเสียงย้อนหลังทบซ้ำ |

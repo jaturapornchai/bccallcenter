@@ -58,7 +58,25 @@ console.log("[2/4] Testing exact Gemini Live 4 token billing & reconciliation...
 
 console.log("[3/4] Testing J.A.R.V.I.S Hybrid + QA cost calculation & reconciliation...");
 {
-  // ElevenLabs 1000 chars @ $0.04/1000 * 34 = 1.36 THB = 1,360,000 micro-THB
+  // Default ElevenLabs is flat subscription (฿0 per call)
+  const flatCost = calculateCallCost({
+    engine: "jarvis",
+    durationSec: 65,
+    messages: [
+      { role: "ai", text: "สวัสดีครับ ผมเจาร์วิส ยินดีต้อนรับครับ" },
+      { role: "caller", text: "โปรแกรมคิดต้นทุนสินค้าแบบไหนครับ" },
+      { role: "ai", text: "โปรแกรมคำนวณต้นทุนแบบถัวเฉลี่ยเคลื่อนที่ครับ" },
+    ],
+    qaUsage: { provider: "antigravity" },
+    analysisStatus: "done",
+    hasAnalysis: true,
+    env: { COST_USD_TO_THB: "34.00" },
+  });
+  const ttsItem = flatCost.items.find((i) => i.key === "jarvis_tts");
+  assert.equal(ttsItem?.microThb, "0", "Flat-plan ElevenLabs TTS must be ฿0");
+  assert.equal(flatCost.items.find((i) => i.key === "qa_analysis")?.microThb, "0", "Antigravity QA must be ฿0");
+
+  // Optional pay-as-you-go override still computes accurately ($0.04/1000 * 34 = 1.36 THB)
   const elMicro = unitsToMicroThb(1000, 400_000n, 340_000n);
   assert.equal(elMicro, 1_360_000n);
 
@@ -73,7 +91,7 @@ console.log("[3/4] Testing J.A.R.V.I.S Hybrid + QA cost calculation & reconcilia
     qaUsage: { inputTokens: 1000, outputTokens: 500 },
     analysisStatus: "done",
     hasAnalysis: true,
-    env: { COST_USD_TO_THB: "34.00" },
+    env: { COST_USD_TO_THB: "34.00", COST_ELEVENLABS_USD_1M_CHARS: "40.00" },
   });
   assert.equal(cost.engine, "jarvis");
   assert.ok(BigInt(cost.totalMicroThb) > 0n);
@@ -103,7 +121,7 @@ console.log("[4/4] Testing multi-call summary aggregation (BigInt, zero float dr
       { startedAt: "2026-01-01T00:00:00Z", cost: c2 },
     ],
     1000,
-    { COST_USD_TO_THB: "34.00" }
+    { COST_USD_TO_THB: "34.00", COST_ELEVENLABS_USD_1M_CHARS: "40.00" }
   );
   assert.equal(summary.totalMicroThb, "306000");
   assert.equal(summary.totalThb, "0.31");

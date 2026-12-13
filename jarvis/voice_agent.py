@@ -1193,6 +1193,8 @@ TTS_LOCK = threading.Lock()  # ponytail: one TTS phrase at a time for every call
 _LOCAL_TTS = {"voice": None, "retry_at": 0.0}  # voice = (model, clone prompt) once loaded
 _LOCAL_TTS_LOCK = threading.Lock()
 _CLOUD_TTS_DOWN_CALLS = set()  # a call whose cloud TTS failed keeps the local voice to its end: one voice, no repeat failures
+_CLOUD_TTS_QUOTA_UNTIL = 0.0   # global cooldown (30m) when ElevenLabs reports quota_exceeded/401/402/429 -> instant OmniVoice
+_QUOTA_ERR_RE = re.compile(r"(?:quota_exceeded|exceeds your quota|insufficient|HTTP\s+(?:401|402|429))", re.I)
 
 
 def _local_tts_voice():
@@ -1304,6 +1306,7 @@ def _omnivoice_speak(model, voice, norm, lang):
 
 
 def speak(text, lang_override=None, emotion="friendly"):
+    global _CLOUD_TTS_QUOTA_UNTIL
     cid = call_id() if "call_id" in globals() else ""
     lang = lang_override or CALL_LANG.get(cid) or "th"
     norm = _prepare_tts_text(text, lang)
@@ -1312,13 +1315,19 @@ def speak(text, lang_override=None, emotion="friendly"):
     if not (isinstance(tts, tuple) and tts[0] in ("elevenlabs", "gemini")):
         out = _omnivoice_speak(*tts, norm, lang)
         return out if out is not None else _tts_silence()
-    if cid not in _CLOUD_TTS_DOWN_CALLS:
+    quota_down = time.monotonic() < _CLOUD_TTS_QUOTA_UNTIL
+    if cid not in _CLOUD_TTS_DOWN_CALLS and not quota_down:
         cloud_tts = tts[1]
         try:
             arr = cloud_tts.synthesize_pcm24k(norm, lang=lang, emotion=emotion).reshape(-1)
             return level(arr).reshape(1, -1) if arr.size else _tts_silence()
-        except Exception:
-            log.exception("%s synthesize failed; falling back to the local voice", tts[0])
+        except Exception as exc:
+            err_s = str(exc)
+            if _QUOTA_ERR_RE.search(err_s):
+                _CLOUD_TTS_QUOTA_UNTIL = time.monotonic() + 1800.0
+                log.warning("%s quota exhausted (%s); switching to local OmniVoice for 30m", tts[0], err_s[:160])
+            else:
+                log.exception("%s synthesize failed; falling back to the local voice", tts[0])
             if cid:
                 if len(_CLOUD_TTS_DOWN_CALLS) > 256:  # ids of finished calls are never removed one by one
                     _CLOUD_TTS_DOWN_CALLS.clear()
