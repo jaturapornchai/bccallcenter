@@ -69,12 +69,14 @@ console.log("[2/5] Testing secret redaction...");
   assert.ok(!cleaned.includes("FakeKey1234567890"), "Google key must be redacted");
 }
 
-console.log("[3/5] Testing Embedded BC Brain tool dispatch (user-zone only)...");
+console.log("[3/5] Testing Embedded BC Brain tool dispatch (user-zone only + brainCharBudget)...");
 {
   const brainStore = new LocalBrainStore();
   const brainRes = await executeBrainToolCall("search_bc_brain", { query: "ต้นทุนสินค้า" }, { brainStore });
   assert.equal(brainRes.found, true, "Should find costing knowledge in Embedded BC Brain");
   assert.ok(Array.isArray(brainRes.results) && brainRes.results.length > 0);
+  const totalContentChars = brainRes.results.reduce((acc, r) => acc + String(r.content || "").length, 0);
+  assert.ok(totalContentChars <= 1400, `Expected default brainCharBudget <= 1400 chars, got ${totalContentChars}`);
   for (const r of brainRes.results) {
     assert.ok(!String(r.folder || "").includes("(Dev)"), "Must stay strictly in user-zone");
   }
@@ -150,6 +152,100 @@ console.log("[4/5] Testing SipEngine mode switching, persistence, and zero-key-l
     });
     assert.equal(noKeyEngine.aiVoiceMode, "jarvis");
     assert.equal(noKeyEngine.setAiVoiceMode("gemini_live").ok, false);
+
+    // Cost-guard config, persistence, budget blocking, and setup payload checks
+    const guardRes = engine2.setCostGuard({
+      dailyBudgetThb: "50.00",
+      monthlyBudgetThb: "500.00",
+      perCallBudgetThb: "2.00",
+      maxCallDurationSec: 300,
+      idleTimeoutSec: 45,
+      contextTriggerTokens: 12000,
+      contextTargetTokens: 6000,
+      thinkingLevel: "LOW",
+      brainCharBudget: 1000,
+    });
+    assert.equal(guardRes.ok, true);
+    assert.equal(guardRes.geminiBudget.dailyBudgetThb, "50.00");
+    assert.equal(guardRes.geminiBudget.thinkingLevel, "LOW");
+
+    const engine3 = new SipEngine({
+      host: "127.0.0.1",
+      user: "020000000",
+      password: "x",
+      aiVoiceMode: "jarvis",
+      geminiLiveApiKey: fakeKey,
+      settingsPath: tmpFile,
+    });
+    assert.equal(engine3.costGuard.dailyBudgetThb, "50.00");
+    assert.equal(engine3.costGuard.contextTriggerTokens, 12000);
+
+    // Simulate budget exceeded -> setAiVoiceMode("gemini_live") must block
+    const origLogs = engine3.memory.listCallLogs;
+    engine3.memory.listCallLogs = () => [
+      {
+        startedAt: new Date().toISOString(),
+        aiEngine: "gemini_live",
+        cost: { engine: "gemini_live", totalMicroThb: "55000000" },
+      },
+    ];
+    const blockedMode = engine3.setAiVoiceMode("gemini_live");
+    assert.equal(blockedMode.ok, false, "setAiVoiceMode('gemini_live') must block when daily budget is exceeded");
+    assert.equal(engine3.publicState().geminiBudget.allowed, false);
+    engine3.memory.listCallLogs = origLogs;
+
+    // Setup payload & deterministic guard triggers (idle, max_duration, per_call_budget_exceeded)
+    const testSess = new GeminiLiveCallSession({
+      lineId: 1,
+      apiKey: fakeKey,
+      contextTriggerTokens: 16000,
+      contextTargetTokens: 8000,
+      thinkingLevel: "MINIMAL",
+      perCallBudgetThb: "0.50",
+      maxCallDurationSec: 30,
+      idleTimeoutSec: 15,
+    });
+    const setupPayload = testSess.buildSetupPayload();
+    assert.equal(setupPayload.contextWindowCompression.triggerTokens, 16000);
+    assert.equal(setupPayload.contextWindowCompression.slidingWindow.targetTokens, 8000);
+    assert.equal(setupPayload.generationConfig.thinkingConfig.thinkingLevel, "MINIMAL");
+
+    const hangups = [];
+    const idleSess = new GeminiLiveCallSession({
+      lineId: 1,
+      apiKey: fakeKey,
+      idleTimeoutSec: 15,
+      maxCallDurationSec: 600,
+      onAutoHangup: (e) => hangups.push(e.reason),
+    });
+    idleSess.connectedAtMs = 1000;
+    idleSess.lastActivityAtMs = 1000;
+    idleSess._checkGuards(17000);
+    assert.equal(hangups[0], "idle_timeout");
+
+    const durSess = new GeminiLiveCallSession({
+      lineId: 1,
+      apiKey: fakeKey,
+      idleTimeoutSec: 90,
+      maxCallDurationSec: 30,
+      onAutoHangup: (e) => hangups.push(e.reason),
+    });
+    durSess.connectedAtMs = 1000;
+    durSess.lastActivityAtMs = 31000;
+    durSess._checkGuards(32000);
+    assert.equal(hangups[1], "max_duration");
+
+    const costSess = new GeminiLiveCallSession({
+      lineId: 1,
+      apiKey: fakeKey,
+      perCallBudgetThb: "0.50",
+      onAutoHangup: (e) => hangups.push(e.reason),
+    });
+    costSess._recordUsageMetadata({
+      promptTokensDetails: [{ modality: "AUDIO", tokenCount: 10000 }],
+      responseTokensDetails: [{ modality: "AUDIO", tokenCount: 2000 }],
+    });
+    assert.equal(hangups[2], "per_call_budget_exceeded");
   } finally {
     try { fs.unlinkSync(tmpFile); } catch {}
   }

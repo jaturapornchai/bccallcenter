@@ -239,12 +239,44 @@ export interface CallHistoryEntry {
   durationSec: number;
 }
 
+export interface GeminiBudgetStatus {
+  allowed: boolean;
+  reason: "daily_budget_exceeded" | "monthly_budget_exceeded" | null;
+  dateKey: string;
+  monthKey: string;
+  todayCalls: number;
+  monthCalls: number;
+  todayMicroThb: string;
+  todayThb: string;
+  monthMicroThb: string;
+  monthThb: string;
+  inFlightMicroThb: string;
+  dailyBudgetMicroThb: string;
+  dailyBudgetThb: string;
+  monthlyBudgetMicroThb: string;
+  monthlyBudgetThb: string;
+  perCallBudgetMicroThb: string;
+  perCallBudgetThb: string;
+  dailyRemainingThb: string;
+  monthlyRemainingThb: string;
+  dailyPct: number;
+  monthlyPct: number;
+  maxCallDurationSec: number;
+  idleTimeoutSec: number;
+  contextTriggerTokens: number;
+  contextTargetTokens: number;
+  thinkingLevel: string;
+  brainCharBudget: number;
+  fallbackMode: string;
+}
+
 export interface ConsoleState {
   trunk: TrunkStatus;
   autoAnswerAi: boolean;
   aiVoiceMode?: AiVoiceMode;
   geminiLiveAvailable?: boolean;
   geminiLiveModel?: string;
+  geminiBudget?: GeminiBudgetStatus;
   jarvisUrl: string;
   activeAudioLine: number | null;
   lines: SipLine[];

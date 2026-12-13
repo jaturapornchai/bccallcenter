@@ -13,7 +13,7 @@
 - **Dual Role — พนักงานขาย + Call Center ในตัวเดียว**: คุยแบบธรรมชาติเป็นกันเอง ตอบตรงเป้าหมายตั้งแต่ประโยคแรก (ฟันธง/จำนวน/ราคา/ชื่อเมนู + รหัสเมนู 4 หลักครบถ้วน) ภายใต้กฎเหล็ก **ห้ามเดา ห้ามมั่ว ห้ามแต่งเติมข้อเท็จจริงเอง** ตรวจทานทุกประโยคด้วย `DeepSeekJudge` + `grounding.py`
 - **สนทนา 6 ภาษาอัตโนมัติ (`ไทย / ลาว / อังกฤษ / จีน / ญี่ปุ่น / เกาหลี`)**: จดจำภาษาประจำเบอร์ใน CRM (`preferredLanguage`), หนึ่งสายหนึ่งภาษา, เปลี่ยนภาษาเฉพาะเมื่อถามยืนยันและลูกค้าตอบรับชัดเจน (หรือเมื่อผู้ดูแลกดสลับภาษาบนหน้าจอ)
 - **Embedded Local BC Brain (`390` โน้ต, `252` โน้ตโซนลูกค้า, `735` เมนู 4 หลัก `1001–9070`, `3,332` Vector Chunks)**: อ่านตรงจาก `bcbrain/vault/` เข้า RAM พร้อม hot-reload โดย **ไม่ผ่าน MCP HTTP API**, ตัดคำไทยด้วย `PyThaiNLP` + พจนานุกรมเฉพาะทางบัญชี ~160+ คำ และค้นแบบ Hybrid RRF บน PostgreSQL 18 `pgvector` + ล็อกโซน `audience: "user"` 2 ชั้น (SQL + In-Memory) ไม่ให้หลุดชื่อตาราง/โค้ดภายใน
-- **ระบบคำนวณค่าใช้จ่ายต่อครั้งเป็นเงินบาท (THB) ระดับบัญชี (`lib/call-cost.mjs`)**: ใช้เลขจำนวนเต็ม `BigInt` (`micro-THB = 10^-6 บาท`) ไม่ใช้ binary float, จับ `usageMetadata` รายเทิร์นจริงจาก Gemini Live 4 (`Audio In/Out`, `Text`, `Thoughts`), นับตัวอักษร TTS/Cache และ Token วิเคราะห์ QA พร้อมแยกรายการชัดเจนต่อสายในแท็บ `บันทึก QA`, `CallQaDrawer` และแดชบอร์ด `สถิติ & ROI`
+- **ระบบคำนวณค่าใช้จ่ายต่อครั้งเป็นเงินบาท (THB) & ตัวคุมงบ Gemini Live อัตโนมัติ (`lib/call-cost.mjs`, `lib/gemini-live-bridge.mjs`, `lib/sip-engine.mjs`)**: ใช้เลขจำนวนเต็ม `BigInt` (`micro-THB = 10^-6 บาท`) ไม่ใช้ binary float, จับ `usageMetadata` รายเทิร์นจริงจาก Gemini Live 4 (`Audio In/Out`, `Text`, `Thoughts`), คุมเพดานงบรายวัน/รายเดือน/ต่อสาย (สลับกลับ **J.A.R.V.I.S** อัตโนมัติเมื่อถึงงบโดยไม่ทำสายหลุด), บีบอัด Context Sliding Window (`16,000 → 8,000` tokens), จำกัด `thinkingLevel` (`MINIMAL`), คุมงบตัวอักษรสมอง BC (`1,400` ตัวอักษร) และตัดสายอัตโนมัติเมื่อเงียบเกินกำหนด (`90s`) หรือคุยเกินเวลา (`600s`) พร้อม `/api/cost-guard` สำหรับดูและปรับค่าสดจากผู้ดูแลระบบ
 - **ระบบพัฒนาตัวเองอัตโนมัติ & ประหยัด Token 3 ระดับ**: ตรวจสายใหม่ทุก 5 นาที + `Brain Miss Log` พร้อมแจ้งหัวข้อที่ยังขาดข้อมูลบนหน้าแรก (`JeadInfoRequestPanel.tsx`) ให้ผู้ดูแลตอบสอนกลับเข้าสมอง BC และ `QA_CACHE` ได้ในคลิกเดียว
 
 ---
@@ -41,7 +41,7 @@
 
 | ส่วนการทำงาน | บริการ / โมเดลที่ใช้จริง | โหมดประหยัดต้นทุน & แคช | บทบาทและค่าพารามิเตอร์จริงในระบบ |
 | :--- | :--- | :--- | :--- |
-| **Full-Duplex Native Audio (สลับโหมดได้)** | **Google Gemini Live 4 (`models/gemini-4-live`)** (`lib/gemini-live-bridge.mjs`) | สลับสดผ่าน UI (`AI_VOICE_MODE=gemini_live`), `temperature=0.1`, `thinkingLevel=MINIMAL` | คุยสดสองทาง **True Full-Duplex** (`16 kHz` input / `24 kHz` output ↔ `8 kHz PCMU`), พูดแทรกหยุดพูดทันที (`START_OF_ACTIVITY_INTERRUPTS`), ล็อกห้ามเดา/แต่งราคาและ URL (`hasPriceInResults` / `hasUrlInResults`), เรียกค้นสมอง BC `<220ms` และ Fail-Soft กลับ J.A.R.V.I.S อัตโนมัติ |
+| **Full-Duplex Native Audio (สลับโหมดได้)** | **Google Gemini Live 4 (`models/gemini-4-live`)** (`lib/gemini-live-bridge.mjs`) | สลับสดผ่าน UI (`AI_VOICE_MODE=gemini_live`), `temperature=0.1`, `thinkingLevel=MINIMAL`, Sliding Window `16k → 8k` tok, งบรายวัน/เดือน/ต่อสาย + Auto-Fallback กลับ J.A.R.V.I.S | คุยสดสองทาง **True Full-Duplex** (`16 kHz` input / `24 kHz` output ↔ `8 kHz PCMU`), พูดแทรกหยุดพูดทันที (`START_OF_ACTIVITY_INTERRUPTS`), ล็อกห้ามเดา/แต่งราคาและ URL (`hasPriceInResults` / `hasUrlInResults`), เรียกค้นสมอง BC `<220ms` (`1,400` chars), ตัดสายอัตโนมัติเมื่อเงียบ `90s`/เกิน `600s`/เกินงบต่อสาย และ Fail-Soft กลับ J.A.R.V.I.S อัตโนมัติ |
 | **LLM สมองสนทนา + Judge** | **`deepseek-v4.1-flash`** ผ่าน **Ollama Cloud** (`https://ollama.com/v1`) | **`QA_CACHE` (`0` Token)** + ข้าม `bootstrap_pack` ซ้ำเมื่อค้นเจอแล้ว | `reasoning_effort="none"`, `LLM_TEMPERATURE=0.2`, `PHONE_HISTORY_TURNS=6`, `LLM_PHONE_MAX_TOKENS=360` + `DeepSeekJudge` + `grounding.py` ตรวจตัวเลขและคำเทียบแหล่งจริงทุกประโยค |
 | **Cloud TTS หลัก (0 GPU VRAM)** | **ElevenLabs `eleven_v4_turbo`** (`jarvis/elevenlabs_tts.py`) | **`ELEVENLABS_ECONOMY_MODE=true`** + **Disk Cache `2,000 MB`** | Streaming `pcm_24000`, `stability=0.65`, `similarity_boost=0.72`, `style=0.0`, ปิด speaker boost, รวมคีย์แคชทุกโทนอารมณ์เป็นหนึ่งเดียว เก็บไฟล์เสียงลง `jarvis/cache/tts/` เพื่อเล่นซ้ำที่ `0` เครดิต |
 | **Cloud TTS ทางเลือก** | **Google Gemini TTS `gemini-3.8-flash-tts`** (`jarvis/gemini_tts.py`) | สลับผ่าน `TTS_PROVIDER=gemini` | รองรับการใช้งานแทน ElevenLabs ได้ทันทีผ่าน env var |
@@ -113,7 +113,7 @@ flowchart LR
 
 ### โครงสร้างโปรเจกต์
 
-- `server.mjs` — Next.js Production/Dev Server + Google Auth API (`/api/auth/*`), `/api/analytics`, `/api/teach`, `/api/recordings/*`, `/api/brain/*`, `/api/quality/*` + WebSocket (`/ws/sip`) พร้อมบังคับสิทธิ์ผู้ดูแลและปกปิดความลับสำหรับผู้ชม
+- `server.mjs` — Next.js Production/Dev Server + Google Auth API (`/api/auth/*`), `/api/analytics`, `/api/cost-guard`, `/api/teach`, `/api/recordings/*`, `/api/brain/*`, `/api/quality/*` + WebSocket (`/ws/sip`) พร้อมบังคับสิทธิ์ผู้ดูแลและปกปิดความลับสำหรับผู้ชม
 - `lib/auth.mjs` — ตรวจสอบ Google ID Token, ตรวจสิทธิ์ `ADMIN_EMAIL` / `ADMIN_EMAILS`, ออก/ตรวจ `HttpOnly` HMAC-SHA256 Session Cookie และปกปิดความลับทุกจุด (`sanitizeStateForViewer`, `sanitizeFreeTextForViewer`)
 - `lib/sip-engine.mjs` + `lib/g711.mjs` + `lib/call-recorder.mjs` — SIP UDP Trunk (5 คู่สาย), Outbound 20ms RTP Pacer, ITU-T G.711 μ-law, อัดเสียง Dual-Channel WAV 8kHz และ Trigger Post-Call QA
 - `lib/jarvis-bridge.mjs` — WebRTC Bridge (`werift`, PCMU/8000), Fast Barge-in และซิงก์ภาษา (`POST /language`)
@@ -142,6 +142,10 @@ flowchart LR
 | `PORT` / `JARVIS_URL` / `AUTO_ANSWER_AI` | พอร์ตเว็บ (`3000`), Endpoint J.A.R.V.I.S (`http://127.0.0.1:7861`), เปิด AI รับสายอัตโนมัติ (`true`) |
 | `AI_VOICE_MODE` / `GEMINI_LIVE_API_KEY` / `GEMINI_LIVE_MODEL` / `GEMINI_LIVE_VOICE` | โหมดเสียงเริ่มต้น (`jarvis` หรือ `gemini_live` Full-Duplex), API Key, รุ่นโมเดล (`gemini-4-live`) และเสียงพูด (`Orus`) |
 | `COST_USD_TO_THB` / `COST_SIP_PER_MIN_THB` | อัตราแลกเปลี่ยนบาท/ดอลลาร์ (`34.00`) และค่าเช่าคู่สายเฉลี่ยต่อนาทีสำหรับคำนวณค่าใช้จ่ายต่อสาย (ค่าเริ่มต้น `0.00`) |
+| `GEMINI_DAILY_BUDGET_THB` / `GEMINI_MONTHLY_BUDGET_THB` / `GEMINI_PER_CALL_BUDGET_THB` | เพดานงบ Gemini Live รายวัน (`100.00`), รายเดือน (`1500.00`), ต่อสาย (`15.00`) หน่วยบาท (`0` = ปิดเพดาน); เมื่อถึงงบจะสลับกลับ J.A.R.V.I.S อัตโนมัติ |
+| `GEMINI_LIVE_MAX_CALL_SEC` / `GEMINI_LIVE_IDLE_TIMEOUT_SEC` | ตัดสายอัตโนมัติเมื่อสนทนาเกิน (`600` วินาที) หรือเงียบไม่โต้ตอบ (`90` วินาที); `0` = ปิด |
+| `GEMINI_LIVE_CONTEXT_TRIGGER_TOKENS` / `GEMINI_LIVE_CONTEXT_TARGET_TOKENS` | เกณฑ์บีบอัด Sliding Window (`16000` → `8000` tokens) เพื่อกันโทเค็นเสียงย้อนหลังทบซ้ำ |
+| `GEMINI_LIVE_THINKING_LEVEL` / `GEMINI_LIVE_BRAIN_CHAR_BUDGET` | ระดับ Thinking (`MINIMAL` / `LOW` / `MEDIUM` / `HIGH` / `OFF`) และงบตัวอักษรจากคลังสมอง BC ต่อการค้น (`1400`) |
 | `POST_CALL_QA_MODE` | โหมดวิเคราะห์ QA หลังวางสาย: `antigravity` (วิเคราะห์ฟรีผ่าน Antigravity Cron ผ่าน `/api/internal/qa-pending` + `/api/internal/qa-submit`) หรือ `ollama` |
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` / `OLLAMA_API_KEY` | Endpoint Ollama Cloud (`https://ollama.com`), โมเดล (`deepseek-v4.1-flash`) และ API Key |
 | `GOOGLE_CLIENT_ID` / `ADMIN_EMAIL` / `ADMIN_EMAILS` | Google OAuth Web Client ID และรายการอีเมลผู้ดูแลระบบ (คั่นหลายบัญชีด้วย `,`) |

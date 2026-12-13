@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import {
   calculateCallCost,
+  evaluateGeminiBudget,
   formatMicroThb,
+  getBangkokDateKey,
+  getCostGuardConfig,
   parseDecimalToScaledInt,
   summarizeCallCosts,
   unitsToMicroThb,
@@ -105,6 +108,78 @@ console.log("[4/4] Testing multi-call summary aggregation (BigInt, zero float dr
   assert.equal(summary.avgPerCallMicroThb, "153000");
   assert.equal(summary.avgPerCallThb, "0.15");
   assert.equal(summary.savedByCacheThb, "1.36");
+  assert.ok(summary.geminiBudget && summary.geminiBudget.allowed === true);
+}
+
+console.log("[5/5] Testing Gemini Live cost-guard config, Bangkok calendar boundary & daily/monthly caps...");
+{
+  // Bangkok midnight boundary: 2026-12-13T16:59:59Z -> 2026-12-13 23:59:59+07:00
+  // vs 2026-12-13T17:01:00Z -> 2026-12-14 00:01:00+07:00
+  assert.equal(getBangkokDateKey("2026-12-13T16:59:59Z"), "2026-12-13");
+  assert.equal(getBangkokDateKey("2026-12-13T17:01:00Z"), "2026-12-14");
+
+  const cfg = getCostGuardConfig({
+    GEMINI_DAILY_BUDGET_THB: "10.00",
+    GEMINI_MONTHLY_BUDGET_THB: "30.00",
+    GEMINI_PER_CALL_BUDGET_THB: "5.00",
+    GEMINI_LIVE_MAX_CALL_SEC: "300",
+    GEMINI_LIVE_IDLE_TIMEOUT_SEC: "45",
+    GEMINI_LIVE_CONTEXT_TRIGGER_TOKENS: "12000",
+    GEMINI_LIVE_CONTEXT_TARGET_TOKENS: "6000",
+    GEMINI_LIVE_THINKING_LEVEL: "LOW",
+    GEMINI_LIVE_BRAIN_CHAR_BUDGET: "1200",
+  });
+  assert.equal(cfg.dailyBudgetThb, "10.00");
+  assert.equal(cfg.monthlyBudgetThb, "30.00");
+  assert.equal(cfg.perCallBudgetThb, "5.00");
+  assert.equal(cfg.maxCallDurationSec, 300);
+  assert.equal(cfg.idleTimeoutSec, 45);
+  assert.equal(cfg.contextTriggerTokens, 12000);
+  assert.equal(cfg.contextTargetTokens, 6000);
+  assert.equal(cfg.thinkingLevel, "LOW");
+  assert.equal(cfg.brainCharBudget, 1200);
+
+  const now = new Date("2026-12-14T05:00:00Z"); // 2026-12-14 12:00 Bangkok
+  const logs = [
+    // J.A.R.V.I.S calls must NOT count toward Gemini Live budget
+    { startedAt: "2026-12-14T02:00:00Z", aiEngine: "jarvis", cost: { engine: "jarvis", totalMicroThb: "50000000" } },
+    // Same Bangkok day (2026-12-14): 6.00 THB
+    { startedAt: "2026-12-13T17:05:00Z", aiEngine: "gemini_live", cost: { engine: "gemini_live", totalMicroThb: "6000000" } },
+    // Earlier in same Bangkok month (2026-12-05): 15.00 THB
+    { startedAt: "2026-12-05T10:00:00Z", aiEngine: "gemini_live", cost: { engine: "gemini_live", totalMicroThb: "15000000" } },
+  ];
+
+  const okState = evaluateGeminiBudget(logs, { config: cfg, now });
+  assert.equal(okState.allowed, true);
+  assert.equal(okState.todayThb, "6.00");
+  assert.equal(okState.monthThb, "21.00");
+  assert.equal(okState.dailyRemainingThb, "4.00");
+  assert.equal(okState.monthlyRemainingThb, "9.00");
+
+  // In-flight call adds 4.00 THB -> today hits 10.00 THB (month 25.00 < 30.00) -> dailyExceeded
+  const dailyBlocked = evaluateGeminiBudget(logs, { config: cfg, now, inFlightMicroThb: 4_000_000n });
+  assert.equal(dailyBlocked.allowed, false);
+  assert.equal(dailyBlocked.reason, "daily_budget_exceeded");
+
+  // Monthly cap exceeded: add earlier-month call of 10.00 THB -> month = 31.00 >= 30.00
+  const monthlyBlocked = evaluateGeminiBudget(
+    [
+      ...logs,
+      { startedAt: "2026-12-02T10:00:00Z", aiEngine: "gemini_live", cost: { engine: "gemini_live", totalMicroThb: "10000000" } },
+    ],
+    { config: cfg, now }
+  );
+  assert.equal(monthlyBlocked.allowed, false);
+  assert.equal(monthlyBlocked.reason, "monthly_budget_exceeded");
+
+  // Budget = "0" disables cap enforcement
+  const unlimitedCfg = getCostGuardConfig({
+    GEMINI_DAILY_BUDGET_THB: "0",
+    GEMINI_MONTHLY_BUDGET_THB: "0",
+  });
+  const unlimitedState = evaluateGeminiBudget(logs, { config: unlimitedCfg, now, inFlightMicroThb: 99_000_000n });
+  assert.equal(unlimitedState.allowed, true);
+  assert.equal(unlimitedState.reason, null);
 }
 
 console.log("ALL CALL COST ACCOUNTING TESTS PASSED!");

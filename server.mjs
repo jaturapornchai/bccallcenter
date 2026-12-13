@@ -542,7 +542,14 @@ app.prepare().then(async () => {
           count,
         }));
 
-      const costSummary = summarizeCallCosts(allLogs, Number(cacheStats?.tts?.chars_saved || 0));
+      const fullLogs = sip.memory.listCallLogs(10000);
+      const costSummary = summarizeCallCosts(
+        fullLogs,
+        Number(cacheStats?.tts?.chars_saved || 0),
+        process.env,
+        sip.costGuardOverrides
+      );
+      costSummary.geminiBudget = sip.getGeminiBudgetStatus();
 
       return sendJson(res, 200, {
         ok: true,
@@ -756,6 +763,27 @@ app.prepare().then(async () => {
           broadcastDataSync("quality", `${getActorLabel(session.name)}ปิดรายการคำขอข้อมูลแล้ว`, null, session.email);
         }
         return sendJson(res, result.status || (result.ok ? 200 : 400), result);
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    if (urlPath === "/api/cost-guard" && req.method === "GET") {
+      return sendJson(res, 200, { ok: true, geminiBudget: sip.getGeminiBudgetStatus() });
+    }
+
+    if (urlPath === "/api/cost-guard" && req.method === "POST") {
+      const session = verifySessionFromCookieHeader(req.headers.cookie || "");
+      if (!session?.isAdmin) {
+        return sendJson(res, 403, { ok: false, error: "สงวนสิทธิ์การตั้งค่าคุมงบ AI เฉพาะผู้ดูแลระบบ" });
+      }
+      try {
+        const body = await readJsonBody(req);
+        const result = sip.setCostGuard(body);
+        if (result.ok) {
+          broadcastDataSync("cost_guard", `${getActorLabel(session.name)}อัปเดตเพดานงบประมาณ Gemini Live แล้ว`, null, session.email);
+        }
+        return sendJson(res, result.ok ? 200 : 400, result);
       } catch (err) {
         return sendJson(res, 400, { ok: false, error: err.message });
       }
@@ -977,6 +1005,15 @@ app.prepare().then(async () => {
             } else {
               const modeName = res.mode === "gemini_live" ? "Gemini Live 4 (Full-Duplex)" : "J.A.R.V.I.S (Local STT + DeepSeek)";
               broadcastToOtherAdmins(ws, `${actor}สลับโหมดเสียง AI เป็น ${modeName}`);
+            }
+            break;
+          }
+          case "updateCostGuard": {
+            const res = sip.setCostGuard(msg.config || {});
+            if (!res.ok) {
+              ws.send(JSON.stringify({ type: "error", message: res.error }));
+            } else {
+              broadcastDataSync("cost_guard", `${actor}อัปเดตเพดานงบประมาณ Gemini Live แล้ว`, ws, ws.userEmail);
             }
             break;
           }
