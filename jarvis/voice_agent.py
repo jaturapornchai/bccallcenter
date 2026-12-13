@@ -4804,6 +4804,39 @@ def make_app(stream, public=False):
         deleted = QA_CACHE.delete_entry(key)
         return {"ok": deleted}
 
+    @app.post("/brain/ask")  # Unified Super-Brain for Gemini Live 4: QA_CACHE + brain_mirror (PyThaiNLP + pgvector + Pass-2)
+    async def post_brain_ask(body: dict):
+        q = str(body.get("query") or "").strip()
+        lang = str(body.get("lang") or "th").strip() or "th"
+        max_chars = max(500, min(4000, int(body.get("max_chars") or 2200)))
+        if not q:
+            return {"ok": True, "found": False, "source": "empty", "content": ""}
+        # 1) Check admin-taught & judge-verified QA_CACHE first (<5ms, 100% consistent with J.A.R.V.I.S)
+        cached = QA_CACHE.lookup(q, lang=lang, phone_mode=True)
+        if cached and cached.get("sentences"):
+            ans_text = " ".join(str(s).strip() for s in cached["sentences"] if str(s).strip()).strip()
+            if ans_text:
+                return {
+                    "ok": True,
+                    "found": True,
+                    "source": "qa_cache_taught" if cached.get("taught") else "qa_cache",
+                    "content": ans_text[:max_chars],
+                }
+        # 2) Query embedded BrainMirror (PyThaiNLP 160+ accounting dict + pgvector HNSW + Adaptive Pass-2, user-zone locked)
+        if BRAIN_MIRROR.ready:
+            try:
+                ans = BRAIN_MIRROR.quick_answer(q, audience="user", mode="ultra", max_chars=max_chars, include_media=False)
+                if ans and not _is_brain_abstain(ans):
+                    return {"ok": True, "found": True, "source": "brain_mirror", "content": str(ans)[:max_chars]}
+                nearby = BRAIN_MIRROR.search_nearby(
+                    q, audience="user", limit_notes=2, limit_menus=4, max_chars_per_note=min(1100, max_chars // 2), min_score=10.0
+                )
+                if nearby:
+                    return {"ok": True, "found": True, "source": "brain_mirror_nearby", "content": str(nearby)[:max_chars]}
+            except Exception as exc:
+                log.warning("Unified /brain/ask mirror error: %s", exc)
+        return {"ok": True, "found": False, "source": "none", "content": ""}
+
     @app.get("/outputs")  # subtitles, status, info cards, panel (Server-Sent Events)
     async def outputs(webrtc_id: str):
         async def events():
