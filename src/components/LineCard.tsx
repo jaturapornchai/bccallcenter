@@ -63,7 +63,11 @@ const TONE_LABEL: Record<SignalTone, string> = {
 };
 
 export function lineStatusLabel(line: SipLine): string {
-  return TONE_LABEL[lineTone(line)];
+  const tone = lineTone(line);
+  if (tone === "ai" && line.aiEngine === "gemini_live") {
+    return "Gemini Live 4 • Full-Duplex";
+  }
+  return TONE_LABEL[tone];
 }
 
 export function formatPhone(num: string): string {
@@ -192,7 +196,7 @@ function CoreIcon({ line, tone }: { line: SipLine; tone: SignalTone }) {
     case "in":
       return <PhoneIncoming className="h-4 w-4 cc-float" />;
     case "ai":
-      return <Bot className="h-4 w-4" />;
+      return line.aiEngine === "gemini_live" ? <Sparkles className="h-4 w-4" /> : <Bot className="h-4 w-4" />;
     case "live":
       return <PhoneCall className="h-4 w-4" />;
     case "held":
@@ -225,7 +229,7 @@ export function LineCard({
   const isConnected = line.state === "connected";
   const isHeld = line.state === "held";
   const isReturningCaller = line.callerHasHistory || (line.callerTotalCalls ?? 0) > 1;
-  const statusLabel = TONE_LABEL[tone];
+  const statusLabel = lineStatusLabel(line);
 
   return (
     <article data-tone={tone} data-state={line.state} className={`cc-line tone-${tone}`} aria-label={`คู่สาย ${line.lineId}: ${statusLabel}`}>
@@ -248,6 +252,13 @@ export function LineCard({
                 <span className={`cc-led ${isRingingIn ? "cc-led--blink" : ""}`} />
                 <span>{statusLabel}</span>
               </span>
+
+              {line.aiActive && line.aiEngine === "gemini_live" && (
+                <span className="cc-chip tone-in" title="คุยสดสองทาง Full-Duplex พูดแทรกได้ทันที">
+                  <Sparkles className="h-3 w-3" />
+                  <span>Full-Duplex</span>
+                </span>
+              )}
 
               {!line.aiActive && (isConnected || isHeld) && isActiveAudio && (
                 <span className="cc-chip tone-live">

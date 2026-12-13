@@ -45,6 +45,11 @@ const sip = new SipEngine({
   maxLines: Number(process.env.SIP_MAX_LINES || 5),
   jarvisUrl: process.env.JARVIS_URL || "http://127.0.0.1:7861",
   autoAnswerAi: process.env.AUTO_ANSWER_AI !== "false",
+  brainStore,
+  aiVoiceMode: process.env.AI_VOICE_MODE || "jarvis",
+  geminiLiveApiKey: process.env.GEMINI_LIVE_API_KEY || "",
+  geminiLiveModel: process.env.GEMINI_LIVE_MODEL || "gemini-4-live",
+  geminiLiveVoice: process.env.GEMINI_LIVE_VOICE || "Orus",
   ollamaBaseUrl: process.env.OLLAMA_BASE_URL || "https://ollama.com",
   ollamaModel: process.env.OLLAMA_MODEL || "deepseek-v4.1-flash",
   ollamaApiKey: process.env.OLLAMA_API_KEY || "",
@@ -183,6 +188,8 @@ app.prepare().then(async () => {
         idle: activeCalls === 0,
         activeCalls,
         trunkStatus: sip.trunk?.status || "unknown",
+        aiVoiceMode: sip.aiVoiceMode,
+        geminiLiveAvailable: Boolean(sip.geminiLiveApiKey),
         lastRegisterAt: lastRegAt,
         registerAgeSec,
         uptimeSec: Math.floor(process.uptime()),
@@ -893,6 +900,16 @@ app.prepare().then(async () => {
             sip.setAutoAnswerAi(Boolean(msg.enabled));
             broadcastToOtherAdmins(ws, `${actor}${msg.enabled ? "เปิด" : "ปิด"} AI รับสายอัตโนมัติ`);
             break;
+          case "setAiVoiceMode": {
+            const res = sip.setAiVoiceMode(msg.mode);
+            if (!res.ok) {
+              ws.send(JSON.stringify({ type: "error", message: res.error }));
+            } else {
+              const modeName = res.mode === "gemini_live" ? "Gemini Live 4 (Full-Duplex)" : "J.A.R.V.I.S (Local STT + DeepSeek)";
+              broadcastToOtherAdmins(ws, `${actor}สลับโหมดเสียง AI เป็น ${modeName}`);
+            }
+            break;
+          }
           case "takeOverFromAi":
             await sip.takeOverFromAi(Number(msg.lineId));
             broadcastToOtherAdmins(ws, `${actor}รับสายแทน AI คู่สาย ${Number(msg.lineId)}`);

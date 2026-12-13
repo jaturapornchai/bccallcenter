@@ -9,6 +9,7 @@
 ## Objective (เป้าหมายและความสามารถหลัก)
 
 - **ทำงานอัตโนมัติด้วย AI 100% ไม่ต้องใช้คนรับสาย (Zero-Human & Inbound-Only)**: J.A.R.V.I.S รับสายเข้าพร้อมกันได้สูงสุด **5 คู่สาย** (`AUTO_ANSWER_AI=true`) ผ่าน SIP Trunk (`UDP 5060` / `G.711 PCMU 8kHz`), ให้คำปรึกษาการขายและแนะนำวิธีใช้งานโปรแกรม **BC Ai Account** จนจบในสายด้วยตัวเอง, บันทึกประวัติ CRM 360°, อัดเสียงสองช่อง (Stereo WAV), วิเคราะห์ QA หลังวางสาย และรับฝากเรื่องลงระบบเฉพาะเมื่อลูกค้าเอ่ยปากขอฝากเองหรือใช้ BC Account เวอร์ชันเก่า
+- **Dual Voice Engine + True Full-Duplex (สลับได้สดจากหน้าจอ)**: รองรับทั้งโหมด **Gemini Live 4 Full-Duplex Native Audio (`models/gemini-4-live`)** สตรีมเสียงสองทางต่อเนื่อง (`8 kHz PCMU ↔ 16 kHz / 24 kHz PCM16`) พูดโต้ตอบสวนกันได้ทันที (`START_OF_ACTIVITY_INTERRUPTS` ล้างคิว RTP <20ms) พร้อมเรียกค้นคลังสมอง BC (`search_bc_brain`, `lookup_menu`, `leave_message`, `set_caller_profile`) แบบเรียลไทม์ + Fail-Soft สลับกลับ **J.A.R.V.I.S (Local 3-Ear STT + DeepSeek + ElevenLabs/OmniVoice)** อัตโนมัติเมื่อปลายทางขัดข้อง
 - **Dual Role — พนักงานขาย + Call Center ในตัวเดียว**: คุยแบบธรรมชาติเป็นกันเอง ตอบตรงเป้าหมายตั้งแต่ประโยคแรก (ฟันธง/จำนวน/ราคา/ชื่อเมนู + รหัสเมนู 4 หลักครบถ้วน) ภายใต้กฎเหล็ก **ห้ามเดา ห้ามมั่ว ห้ามแต่งเติมข้อเท็จจริงเอง** ตรวจทานทุกประโยคด้วย `DeepSeekJudge` + `grounding.py`
 - **สนทนา 6 ภาษาอัตโนมัติ (`ไทย / ลาว / อังกฤษ / จีน / ญี่ปุ่น / เกาหลี`)**: จดจำภาษาประจำเบอร์ใน CRM (`preferredLanguage`), หนึ่งสายหนึ่งภาษา, เปลี่ยนภาษาเฉพาะเมื่อถามยืนยันและลูกค้าตอบรับชัดเจน (หรือเมื่อผู้ดูแลกดสลับภาษาบนหน้าจอ)
 - **Embedded Local BC Brain (`390` โน้ต, `252` โน้ตโซนลูกค้า, `735` เมนู 4 หลัก `1001–9070`, `3,332` Vector Chunks)**: อ่านตรงจาก `bcbrain/vault/` เข้า RAM พร้อม hot-reload โดย **ไม่ผ่าน MCP HTTP API**, ตัดคำไทยด้วย `PyThaiNLP` + พจนานุกรมเฉพาะทางบัญชี ~160+ คำ และค้นแบบ Hybrid RRF บน PostgreSQL 18 `pgvector` + ล็อกโซน `audience: "user"` 2 ชั้น (SQL + In-Memory) ไม่ให้หลุดชื่อตาราง/โค้ดภายใน
@@ -39,6 +40,7 @@
 
 | ส่วนการทำงาน | บริการ / โมเดลที่ใช้จริง | โหมดประหยัดต้นทุน & แคช | บทบาทและค่าพารามิเตอร์จริงในระบบ |
 | :--- | :--- | :--- | :--- |
+| **Full-Duplex Native Audio (สลับโหมดได้)** | **Google Gemini Live 4 (`models/gemini-4-live`)** (`lib/gemini-live-bridge.mjs`) | สลับสดผ่าน UI (`AI_VOICE_MODE=gemini_live`) + `contextWindowCompression` + `sessionResumption` | คุยสดสองทาง **True Full-Duplex** (`16 kHz` input / `24 kHz` output ↔ `8 kHz PCMU`), พูดแทรกหยุดพูดทันที (`START_OF_ACTIVITY_INTERRUPTS`), ถอดเสียงสองฝั่งเรียลไทม์ และเรียกค้นคลังสมอง BC (`search_bc_brain` / `lookup_menu` / `leave_message`) ในโปรเซส พร้อม Fail-Soft กลับ J.A.R.V.I.S อัตโนมัติ |
 | **LLM สมองสนทนา + Judge** | **`deepseek-v4.1-flash`** ผ่าน **Ollama Cloud** (`https://ollama.com/v1`) | **`QA_CACHE` (`0` Token)** + ข้าม `bootstrap_pack` ซ้ำเมื่อค้นเจอแล้ว | `reasoning_effort="none"`, `LLM_TEMPERATURE=0.2`, `PHONE_HISTORY_TURNS=6`, `LLM_PHONE_MAX_TOKENS=360` + `DeepSeekJudge` + `grounding.py` ตรวจตัวเลขและคำเทียบแหล่งจริงทุกประโยค |
 | **Cloud TTS หลัก (0 GPU VRAM)** | **ElevenLabs `eleven_v4_turbo`** (`jarvis/elevenlabs_tts.py`) | **`ELEVENLABS_ECONOMY_MODE=true`** + **Disk Cache `2,000 MB`** | Streaming `pcm_24000`, `stability=0.65`, `similarity_boost=0.72`, `style=0.0`, ปิด speaker boost, รวมคีย์แคชทุกโทนอารมณ์เป็นหนึ่งเดียว เก็บไฟล์เสียงลง `jarvis/cache/tts/` เพื่อเล่นซ้ำที่ `0` เครดิต |
 | **Cloud TTS ทางเลือก** | **Google Gemini TTS `gemini-3.8-flash-tts`** (`jarvis/gemini_tts.py`) | สลับผ่าน `TTS_PROVIDER=gemini` | รองรับการใช้งานแทน ElevenLabs ได้ทันทีผ่าน env var |
@@ -87,6 +89,8 @@ flowchart LR
     Caller["ลูกค้าโทรเข้า (PSTN / มือถือ)"] --> SIP["SIP Trunk (UDP 5060 / G.711 PCMU)"]
     SIP --> Engine["Node.js SIP/RTP Engine (server.mjs + lib/sip-engine.mjs)"]
     Engine <-->|WebRTC PCMU/8kHz + Barge-in + POST /language| Jarvis["J.A.R.V.I.S Voice Agent (jarvis/voice_agent.py)"]
+    Engine <-->|Full-Duplex WSS 16k/24k PCM + Instant Barge-in + Brain Tools| GeminiLive["Gemini Live 4 Native Audio (lib/gemini-live-bridge.mjs)"]
+    GeminiLive <-->|In-Process Hybrid RRF| Brain
     Jarvis <-->|3-Ear Local STT + Silero VAD + OmniVoice Fallback| LocalAI["Local AI (Typhoon GPU / OpenThai CPU / Faster-Whisper CPU)"]
     Jarvis <-->|In-Process Hybrid RRF| Brain["Embedded BC Brain (bcbrain/vault + pgvector:5446 + Ollama bge-m3:11434)"]
     Jarvis <-->|LLM / Judge / Streaming TTS| CloudAI["Ollama Cloud DeepSeek + ElevenLabs (+ 2GB Disk Cache)"]
@@ -112,6 +116,7 @@ flowchart LR
 - `lib/auth.mjs` — ตรวจสอบ Google ID Token, ตรวจสิทธิ์ `ADMIN_EMAIL` / `ADMIN_EMAILS`, ออก/ตรวจ `HttpOnly` HMAC-SHA256 Session Cookie และปกปิดความลับทุกจุด (`sanitizeStateForViewer`, `sanitizeFreeTextForViewer`)
 - `lib/sip-engine.mjs` + `lib/g711.mjs` + `lib/call-recorder.mjs` — SIP UDP Trunk (5 คู่สาย), Outbound 20ms RTP Pacer, ITU-T G.711 μ-law, อัดเสียง Dual-Channel WAV 8kHz และ Trigger Post-Call QA
 - `lib/jarvis-bridge.mjs` — WebRTC Bridge (`werift`, PCMU/8000), Fast Barge-in และซิงก์ภาษา (`POST /language`)
+- `lib/gemini-live-bridge.mjs` — Full-Duplex Native Audio Bridge สำหรับ **Gemini Live 4 (`models/gemini-4-live`)**, DSP Resampler `8kHz PCMU ↔ 16kHz/24kHz PCM16`, Server-Side Barge-in (`START_OF_ACTIVITY_INTERRUPTS`), `sessionResumption` และ Tool Dispatch เข้าสมอง BC โซนลูกค้า (`search_bc_brain`, `lookup_menu`, `leave_message`, `set_caller_profile`)
 - `lib/crm-store.mjs` + `lib/call-memory.mjs` — ฐานข้อมูล CRM โลคอล (Customer 360°, ภาษาประจำเบอร์, รวม Callback Ticket เบอร์เดียวกัน) และประวัติการคุยรายเบอร์
 - `lib/call-analyzer.mjs` — วิเคราะห์หลังวางสายผ่าน Ollama Cloud (`deepseek-v4.1-flash`) พร้อมฟิลด์ `missingInfo` ในรอบเดียว
 - `lib/quality-review-store.mjs` + `lib/quality-reviewer.mjs` — ตัวตั้งเวลาตรวจคุณภาพสายใหม่ทุก 5 นาทีแบบประหยัด Token 3 ระดับ (`reused_qa` / `trivial_skip` / `clean_qa_skip` / `auditBatchSessions`) + `Brain Miss Log`
@@ -134,6 +139,7 @@ flowchart LR
 | `SIP_HOST` / `SIP_FAILOVER_HOST` / `SIP_PORT` | Hostname/IP และพอร์ตของ SIP Server (ค่าเริ่มต้น `5060`) |
 | `SIP_USER` / `SIP_PASSWORD` / `SIP_MAX_LINES` | ข้อมูลบัญชี SIP Trunk และจำนวนคู่สายสูงสุด (ค่าเริ่มต้น `5`) |
 | `PORT` / `JARVIS_URL` / `AUTO_ANSWER_AI` | พอร์ตเว็บ (`3000`), Endpoint J.A.R.V.I.S (`http://127.0.0.1:7861`), เปิด AI รับสายอัตโนมัติ (`true`) |
+| `AI_VOICE_MODE` / `GEMINI_LIVE_API_KEY` / `GEMINI_LIVE_MODEL` / `GEMINI_LIVE_VOICE` | โหมดเสียงเริ่มต้น (`jarvis` หรือ `gemini_live` Full-Duplex), API Key, รุ่นโมเดล (`gemini-4-live`) และเสียงพูด (`Orus`) |
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` / `OLLAMA_API_KEY` | Endpoint Ollama Cloud (`https://ollama.com`), โมเดล (`deepseek-v4.1-flash`) และ API Key |
 | `GOOGLE_CLIENT_ID` / `ADMIN_EMAIL` / `ADMIN_EMAILS` | Google OAuth Web Client ID และรายการอีเมลผู้ดูแลระบบ (คั่นหลายบัญชีด้วย `,`) |
 | `AUTH_COOKIE_SECRET` | คีย์สุ่ม 64 ตัวอักษรสำหรับลงนาม `HttpOnly` Session Cookie |
@@ -186,7 +192,8 @@ npm install
 npm run typecheck
 npm run build
 
-# 3. รันชุดทดสอบความปลอดภัย, ตรวจสายประหยัด Token และคุณภาพเสียง
+# 3. รันชุดทดสอบความปลอดภัย, Gemini Live 4 Full-Duplex, ตรวจสายประหยัด Token และคุณภาพเสียง
+node scripts/test-gemini-live.mjs
 node scripts/test-security-and-audio.mjs
 node scripts/test-quality-review.mjs
 python scripts/test-language-rules.py
@@ -230,5 +237,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/watchdog.ps1 -Instal
 - **Real-time Voice Transport**: [FastRTC](https://github.com/gradio-app/fastrtc) & [LiveKit Agents](https://github.com/livekit/agents)
 - **Local Speech-to-Text (STT)**: [Typhoon Whisper Turbo](https://huggingface.co/typhoon-ai/typhoon-whisper-turbo), [OpenThai 2.0 ASR Streaming ONNX](https://huggingface.co/iapp/OpenThai2.0-ASR-Streaming-ONNX), [Faster-Whisper](https://github.com/SYSTRAN/faster-whisper) & [Silero VAD](https://github.com/snakers4/silero-vad)
 - **Text-to-Speech (TTS)**: [ElevenLabs](https://elevenlabs.io) & [k2-fsa/OmniVoice](https://github.com/k2-fsa/OmniVoice) (`hotdogs/omnivoice-thai`)
-- **LLM & Embeddings**: [Ollama](https://github.com/ollama/ollama) (DeepSeek & Local `bge-m3`)
+- **LLM & Embeddings**: [Google Gemini Live API](https://ai.google.dev/gemini-api/docs/live) (`gemini-4-live`), [Ollama](https://github.com/ollama/ollama) (DeepSeek & Local `bge-m3`)
 - **Thai NLP & Vector Search**: [PyThaiNLP](https://github.com/PyThaiNLP/pythainlp) & [pgvector](https://github.com/pgvector/pgvector) (PostgreSQL 18 HNSW + GIN)

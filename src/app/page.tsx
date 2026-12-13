@@ -61,7 +61,7 @@ import {
   stopTicketSpeech,
 } from "@/lib/voice-alert";
 import { languageShortLabel } from "@/types/sip";
-import type { CallHistoryEntry, CallLogEntry, CallerRecord, ConsoleState, CrmState, CrmTicket, SipLine } from "@/types/sip";
+import type { AiVoiceMode, CallHistoryEntry, CallLogEntry, CallerRecord, ConsoleState, CrmState, CrmTicket, SipLine } from "@/types/sip";
 
 const INITIAL_STATE: ConsoleState = {
   trunk: {
@@ -75,6 +75,9 @@ const INITIAL_STATE: ConsoleState = {
     error: null,
   },
   autoAnswerAi: true,
+  aiVoiceMode: "jarvis",
+  geminiLiveAvailable: false,
+  geminiLiveModel: "gemini-4-live",
   jarvisUrl: "http://127.0.0.1:7861",
   activeAudioLine: null,
   lines: Array.from({ length: 5 }, (_, i) => ({
@@ -574,6 +577,23 @@ export default function ConsolePage() {
   );
 
   const handleReject = useCallback((lineId: number) => sendCmd({ type: "reject", lineId }), [sendCmd]);
+  const handleSwitchAiVoiceMode = useCallback(
+    (mode: AiVoiceMode) => {
+      if (mode === "gemini_live" && !state.geminiLiveAvailable) {
+        setToast("ยังไม่ได้ตั้งค่า GEMINI_LIVE_API_KEY ในระบบ");
+        return;
+      }
+      if ((state.aiVoiceMode || "jarvis") === mode) return;
+      if (sendCmd({ type: "setAiVoiceMode", mode })) {
+        setToast(
+          mode === "gemini_live"
+            ? "สลับโหมดเสียง AI เป็น Gemini Live 4 (Full-Duplex) แล้ว — มีผลทันทีกับสายถัดไป"
+            : "สลับโหมดเสียง AI เป็น J.A.R.V.I.S (Local STT + DeepSeek) แล้ว — มีผลทันทีกับสายถัดไป"
+        );
+      }
+    },
+    [sendCmd, state.aiVoiceMode, state.geminiLiveAvailable]
+  );
   const handleReanalyze = useCallback(
     (phone: string, sessionId: string) => sendCmd({ type: "reanalyze", phone, sessionId }),
     [sendCmd]
@@ -732,6 +752,7 @@ export default function ConsolePage() {
   const activeAiLine = useMemo(() => state.lines.find((l) => l.aiActive && l.state === "connected"), [state.lines]);
   const trunkOnline = state.trunk.status === "registered" && wsConnected;
   const trunkTone = trunkOnline ? "tone-in" : state.trunk.status === "error" ? "tone-danger" : "tone-held";
+  const aiVoiceMode: AiVoiceMode = state.aiVoiceMode === "gemini_live" ? "gemini_live" : "jarvis";
   const clock = new Date(nowMs).toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
   return (
@@ -759,7 +780,7 @@ export default function ConsolePage() {
                 <span className="cc-chip tone-in font-mono tabular-nums">{formatPhone(state.trunk.user)}</span>
               </div>
               <p className="mt-1.5 text-xs leading-none cc-muted">
-                ศูนย์บัญชาการรับสายอัตโนมัติ 5 คู่สาย • J.A.R.V.I.S + จดจำประวัติการคุยรายเบอร์
+                ศูนย์บัญชาการรับสายอัตโนมัติ 5 คู่สาย • {aiVoiceMode === "gemini_live" ? "Gemini Live 4 (Full-Duplex)" : "J.A.R.V.I.S"} + จดจำประวัติการคุยรายเบอร์
               </p>
             </div>
           </div>
@@ -817,25 +838,77 @@ export default function ConsolePage() {
             </span>
 
             {isReadOnly ? (
-              <span className={`cc-chip h-9 rounded-xl px-3 ${state.autoAnswerAi ? "tone-ai" : "tone-idle"}`}>
-                <Bot className="h-3.5 w-3.5" />
-                <span>AI รับสายอัตโนมัติ: {state.autoAnswerAi ? "เปิด" : "ปิด"}</span>
-              </span>
-            ) : (
-              <button
-                type="button"
-                role="switch"
-                aria-checked={state.autoAnswerAi}
-                onClick={() => sendCmd({ type: "setAutoAnswerAi", enabled: !state.autoAnswerAi })}
-                className={`cc-btn h-9 gap-2 tone-ai ${state.autoAnswerAi ? "cc-btn--tone" : ""}`}
-              >
-                <Bot className="h-3.5 w-3.5" />
-                <span>AI รับสายอัตโนมัติ</span>
-                <span className={`cc-switch ${state.autoAnswerAi ? "is-on" : ""}`} aria-hidden="true">
-                  <span className="cc-switch__knob" />
+              <>
+                <span className={`cc-chip h-9 rounded-xl px-3 ${state.autoAnswerAi ? "tone-ai" : "tone-idle"}`}>
+                  <Bot className="h-3.5 w-3.5" />
+                  <span>AI รับสายอัตโนมัติ: {state.autoAnswerAi ? "เปิด" : "ปิด"}</span>
                 </span>
-                <span>{state.autoAnswerAi ? "เปิด" : "ปิด"}</span>
-              </button>
+                <span
+                  className={`cc-chip h-9 rounded-xl px-3 ${aiVoiceMode === "gemini_live" ? "tone-ai" : "tone-live"}`}
+                  title={
+                    aiVoiceMode === "gemini_live"
+                      ? "กำลังใช้ Gemini Live 4 — สนทนาสดสองทาง Full-Duplex พูดแทรกได้ทันที"
+                      : "กำลังใช้ J.A.R.V.I.S (Local STT + DeepSeek + TTS)"
+                  }
+                >
+                  {aiVoiceMode === "gemini_live" ? <Sparkles className="h-3.5 w-3.5" /> : <Bot className="h-3.5 w-3.5" />}
+                  <span>
+                    {aiVoiceMode === "gemini_live" ? "โหมดเสียง: Gemini Live 4 • Full-Duplex" : "โหมดเสียง: J.A.R.V.I.S"}
+                  </span>
+                </span>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={state.autoAnswerAi}
+                  onClick={() => sendCmd({ type: "setAutoAnswerAi", enabled: !state.autoAnswerAi })}
+                  className={`cc-btn h-9 gap-2 tone-ai ${state.autoAnswerAi ? "cc-btn--tone" : ""}`}
+                >
+                  <Bot className="h-3.5 w-3.5" />
+                  <span>AI รับสายอัตโนมัติ</span>
+                  <span className={`cc-switch ${state.autoAnswerAi ? "is-on" : ""}`} aria-hidden="true">
+                    <span className="cc-switch__knob" />
+                  </span>
+                  <span>{state.autoAnswerAi ? "เปิด" : "ปิด"}</span>
+                </button>
+                <div
+                  role="radiogroup"
+                  aria-label="เลือกโหมดระบบเสียง AI"
+                  className="inline-flex h-9 items-center gap-1 rounded-xl border border-[var(--cc-border)] bg-[var(--cc-inset)] p-1"
+                  title="สลับโหมดเสียง AI สำหรับสายเข้าใหม่"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={aiVoiceMode === "jarvis"}
+                    onClick={() => handleSwitchAiVoiceMode("jarvis")}
+                    className={`cc-btn h-7 px-2.5 text-xs ${aiVoiceMode === "jarvis" ? "cc-btn--tone tone-live" : "border-transparent bg-transparent"}`}
+                    title="โหมด J.A.R.V.I.S (Local STT + DeepSeek + TTS)"
+                  >
+                    <Bot className="h-3.5 w-3.5" />
+                    <span>J.A.R.V.I.S</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={aiVoiceMode === "gemini_live"}
+                    disabled={!state.geminiLiveAvailable}
+                    onClick={() => handleSwitchAiVoiceMode("gemini_live")}
+                    className={`cc-btn h-7 px-2.5 text-xs ${aiVoiceMode === "gemini_live" ? "cc-btn--tone tone-ai" : "border-transparent bg-transparent"}`}
+                    title={
+                      state.geminiLiveAvailable
+                        ? "โหมด Gemini Live 4 — คุยสดสองทาง Full-Duplex พูดแทรกได้ทันที"
+                        : "ยังไม่ได้ตั้งค่า GEMINI_LIVE_API_KEY"
+                    }
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Gemini Live 4</span>
+                    <span className="cc-chip tone-in h-4 px-1.5 text-[10px]">Full-Duplex</span>
+                  </button>
+                </div>
+              </>
             )}
 
             <span className={`cc-chip ${trunkTone} h-9 rounded-xl px-3`}>
@@ -957,6 +1030,7 @@ export default function ConsolePage() {
             isRinging={Boolean(ringingLine)}
             queuedCount={Math.max(0, ringingLines.length - 1)}
             autoAnswerAi={state.autoAnswerAi}
+            aiVoiceMode={aiVoiceMode}
             nowMs={nowMs}
             meter={meters[((ringingLine || activeAiLine) as SipLine).lineId]}
             readOnly={isReadOnly}
@@ -965,7 +1039,7 @@ export default function ConsolePage() {
             onTakeOver={handleTakeOverAi}
           />
         ) : (
-          <StandbyStrip busyCount={busyCount} autoAnswerAi={state.autoAnswerAi} />
+          <StandbyStrip busyCount={busyCount} autoAnswerAi={state.autoAnswerAi} aiVoiceMode={aiVoiceMode} />
         )}
 
         {(toast || micWarning) && (
@@ -1093,7 +1167,9 @@ export default function ConsolePage() {
                   <ShieldCheck className="h-3.5 w-3.5" />
                   <span>SIP UDP :</span>
                   <span className="font-mono tabular-nums">{state.trunk.port}</span>
-                  <span>• WebRTC J.A.R.V.I.S Bridge • CRM Active</span>
+                  <span>
+                    • {aiVoiceMode === "gemini_live" ? "Gemini Live 4 Full-Duplex" : "WebRTC J.A.R.V.I.S Bridge"} • CRM Active
+                  </span>
                 </p>
               </section>
 
@@ -1192,6 +1268,7 @@ export default function ConsolePage() {
               { name: "FastRTC", url: "https://github.com/gradio-app/fastrtc" },
               { name: "Faster-Whisper", url: "https://github.com/SYSTRAN/faster-whisper" },
               { name: "OmniVoice TTS", url: "https://github.com/k2-fsa/OmniVoice" },
+              { name: "Gemini Live 4", url: "https://ai.google.dev/gemini-api/docs/live" },
               { name: "Ollama / DeepSeek", url: "https://github.com/ollama/ollama" },
               { name: "LiveKit Agents", url: "https://github.com/livekit/agents" },
             ].map((item) => (
@@ -1222,6 +1299,7 @@ function CommandAlertHero({
   isRinging,
   queuedCount,
   autoAnswerAi,
+  aiVoiceMode,
   nowMs,
   meter,
   readOnly = false,
@@ -1233,6 +1311,7 @@ function CommandAlertHero({
   isRinging: boolean;
   queuedCount: number;
   autoAnswerAi: boolean;
+  aiVoiceMode: AiVoiceMode;
   nowMs: number;
   meter?: { in: number; out: number };
   readOnly?: boolean;
@@ -1242,6 +1321,7 @@ function CommandAlertHero({
 }) {
   const tone = isRinging ? "in" : "ai";
   const returning = line.callerHasHistory || (line.callerTotalCalls ?? 0) > 1;
+  const lineIsGeminiLive = line.aiEngine === "gemini_live" || (isRinging && aiVoiceMode === "gemini_live");
   return (
     <section
       key={`${tone}-${line.lineId}`}
@@ -1261,7 +1341,13 @@ function CommandAlertHero({
           <div className="flex flex-wrap items-center gap-2">
             <span className="cc-chip">
               <span className="cc-led cc-led--blink" />
-              <span>{isRinging ? "แจ้งเตือนสายเรียกเข้า" : "J.A.R.V.I.S กำลังสนทนา"}</span>
+              <span>
+                {isRinging
+                  ? "แจ้งเตือนสายเรียกเข้า"
+                  : lineIsGeminiLive
+                    ? "Gemini Live 4 กำลังสนทนา (Full-Duplex)"
+                    : "J.A.R.V.I.S กำลังสนทนา"}
+              </span>
             </span>
             <span className="cc-chip tone-idle">
               <span>คู่สาย</span>
@@ -1329,8 +1415,10 @@ function CommandAlertHero({
             </span>
             {isRinging && autoAnswerAi && (
               <span className="cc-chip tone-ai">
-                <Bot className="h-3 w-3" />
-                <span>J.A.R.V.I.S จะรับสายอัตโนมัติ</span>
+                {lineIsGeminiLive ? <Sparkles className="h-3 w-3" /> : <Bot className="h-3 w-3" />}
+                <span>
+                  {lineIsGeminiLive ? "Gemini Live 4 (Full-Duplex) จะรับสายอัตโนมัติ" : "J.A.R.V.I.S จะรับสายอัตโนมัติ"}
+                </span>
               </span>
             )}
             {!isRinging && line.aiStatus && (
@@ -1408,7 +1496,16 @@ function CommandAlertHero({
   );
 }
 
-function StandbyStrip({ busyCount, autoAnswerAi }: { busyCount: number; autoAnswerAi: boolean }) {
+function StandbyStrip({
+  busyCount,
+  autoAnswerAi,
+  aiVoiceMode,
+}: {
+  busyCount: number;
+  autoAnswerAi: boolean;
+  aiVoiceMode: AiVoiceMode;
+}) {
+  const isGeminiLive = aiVoiceMode === "gemini_live";
   return (
     <section className="cc-hero tone-live mb-5 px-5 py-3.5">
       <span className="cc-brackets" aria-hidden="true" />
@@ -1429,10 +1526,18 @@ function StandbyStrip({ busyCount, autoAnswerAi }: { busyCount: number; autoAnsw
               ) : (
                 <span>สแตนด์บาย • เฝ้าระวังสายเข้าทั้ง 5 คู่สาย</span>
               )}
+              {isGeminiLive && (
+                <span className="cc-chip tone-ai">
+                  <Sparkles className="h-3 w-3" />
+                  <span>Gemini Live 4 • Full-Duplex</span>
+                </span>
+              )}
             </div>
             <p className="mt-1.5 text-xs leading-none cc-muted">
               {autoAnswerAi
-                ? "เมื่อมีสายเข้า J.A.R.V.I.S จะรับสายอัตโนมัติ (ไม่มีเสียงโทรศัพท์เรียลไทม์บนเว็บ)"
+                ? isGeminiLive
+                  ? "เมื่อมีสายเข้า Gemini Live 4 จะรับสายอัตโนมัติแบบ Full-Duplex (พูดโต้ตอบสวนกันได้ทันที + ค้นสมอง BC สด)"
+                  : "เมื่อมีสายเข้า J.A.R.V.I.S จะรับสายอัตโนมัติ (ไม่มีเสียงโทรศัพท์เรียลไทม์บนเว็บ)"
                 : "เมื่อมีสายเข้า ระบบจะแสดงสถานะบนหน้าจอโดยไม่เปิดเสียงโทรศัพท์เรียลไทม์"}
             </p>
           </div>

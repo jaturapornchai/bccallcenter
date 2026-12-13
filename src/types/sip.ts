@@ -14,6 +14,8 @@ export interface LiveCallSignal {
   updatedAt: string;
 }
 
+export type AiVoiceMode = "jarvis" | "gemini_live";
+
 export interface SipLine {
   lineId: number;
   state: LineState;
@@ -25,6 +27,7 @@ export interface SipLine {
   muted: boolean;
   held: boolean;
   aiActive: boolean;
+  aiEngine?: AiVoiceMode | null;
   aiTranscript: string;
   aiPartial?: string;
   aiStatus?: string;
@@ -214,6 +217,9 @@ export interface CallHistoryEntry {
 export interface ConsoleState {
   trunk: TrunkStatus;
   autoAnswerAi: boolean;
+  aiVoiceMode?: AiVoiceMode;
+  geminiLiveAvailable?: boolean;
+  geminiLiveModel?: string;
   jarvisUrl: string;
   activeAudioLine: number | null;
   lines: SipLine[];
