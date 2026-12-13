@@ -108,6 +108,7 @@ console.log("[3/5] Testing Embedded BC Brain tool dispatch (user-zone only + bra
 console.log("[4/5] Testing SipEngine mode switching, persistence, and zero-key-leak...");
 {
   const tmpFile = path.join(os.tmpdir(), `yalecom-settings-${Date.now()}.json`);
+  const tmpLedger = path.join(os.tmpdir(), `yalecom-live-ledger-${Date.now()}.json`);
   try {
     const fakeKey = "AQ" + ".UnitTestSecretKeyNeverExpose999999";
     const engine = new SipEngine({
@@ -117,6 +118,7 @@ console.log("[4/5] Testing SipEngine mode switching, persistence, and zero-key-l
       aiVoiceMode: "jarvis",
       geminiLiveApiKey: fakeKey,
       settingsPath: tmpFile,
+      spendLedgerPath: tmpLedger,
     });
     assert.equal(engine.aiVoiceMode, "jarvis");
     const r1 = engine.setAiVoiceMode("gemini_live");
@@ -131,6 +133,7 @@ console.log("[4/5] Testing SipEngine mode switching, persistence, and zero-key-l
       aiVoiceMode: "jarvis",
       geminiLiveApiKey: fakeKey,
       settingsPath: tmpFile,
+      spendLedgerPath: tmpLedger,
     });
     assert.equal(engine2.aiVoiceMode, "gemini_live", "Persisted aiVoiceMode must survive restart");
 
@@ -149,6 +152,7 @@ console.log("[4/5] Testing SipEngine mode switching, persistence, and zero-key-l
       aiVoiceMode: "gemini_live",
       geminiLiveApiKey: "",
       settingsPath: tmpFile,
+      spendLedgerPath: tmpLedger,
     });
     assert.equal(noKeyEngine.aiVoiceMode, "jarvis");
     assert.equal(noKeyEngine.setAiVoiceMode("gemini_live").ok, false);
@@ -157,7 +161,7 @@ console.log("[4/5] Testing SipEngine mode switching, persistence, and zero-key-l
     const guardRes = engine2.setCostGuard({
       dailyBudgetThb: "50.00",
       monthlyBudgetThb: "500.00",
-      perCallBudgetThb: "2.00",
+      perCallBudgetThb: "10.00",
       maxCallDurationSec: 300,
       idleTimeoutSec: 45,
       contextTriggerTokens: 12000,
@@ -176,14 +180,23 @@ console.log("[4/5] Testing SipEngine mode switching, persistence, and zero-key-l
       aiVoiceMode: "jarvis",
       geminiLiveApiKey: fakeKey,
       settingsPath: tmpFile,
+      spendLedgerPath: tmpLedger,
     });
     assert.equal(engine3.costGuard.dailyBudgetThb, "50.00");
     assert.equal(engine3.costGuard.contextTriggerTokens, 12000);
+
+    // Per-call cap clamping when dailyRemaining < perCallBudgetThb (50 - 47 = 3.00 THB < 10.00 THB)
+    const clampedCap = engine3._computeEffectivePerCallBudgetMicro({
+      dailyRemainingMicroThb: "3000000",
+      monthlyRemainingMicroThb: "497000000",
+    });
+    assert.equal(clampedCap, 3_000_000n, "Effective per-call cap must clamp to dailyRemaining");
 
     // Simulate budget exceeded -> setAiVoiceMode("gemini_live") must block
     const origLogs = engine3.memory.listCallLogs;
     engine3.memory.listCallLogs = () => [
       {
+        sessionId: "sim-over-daily",
         startedAt: new Date().toISOString(),
         aiEngine: "gemini_live",
         cost: { engine: "gemini_live", totalMicroThb: "55000000" },
@@ -193,6 +206,12 @@ console.log("[4/5] Testing SipEngine mode switching, persistence, and zero-key-l
     assert.equal(blockedMode.ok, false, "setAiVoiceMode('gemini_live') must block when daily budget is exceeded");
     assert.equal(engine3.publicState().geminiBudget.allowed, false);
     engine3.memory.listCallLogs = origLogs;
+
+    // Simulate expired free credits -> setAiVoiceMode("gemini_live") must block with credit_expired
+    const expRes = engine3.setCostGuard({ creditExpiresOn: "2026-01-01" });
+    assert.equal(expRes.ok, true);
+    assert.equal(expRes.geminiBudget.reason, "credit_expired");
+    assert.equal(engine3.setAiVoiceMode("gemini_live").ok, false);
 
     // Setup payload & deterministic guard triggers (idle, max_duration, per_call_budget_exceeded)
     const testSess = new GeminiLiveCallSession({
@@ -248,6 +267,7 @@ console.log("[4/5] Testing SipEngine mode switching, persistence, and zero-key-l
     assert.equal(hangups[2], "per_call_budget_exceeded");
   } finally {
     try { fs.unlinkSync(tmpFile); } catch {}
+    try { fs.unlinkSync(tmpLedger); } catch {}
   }
 }
 

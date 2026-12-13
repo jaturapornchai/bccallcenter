@@ -550,7 +550,8 @@ app.prepare().then(async () => {
         fullLogs,
         Number(cacheStats?.tts?.chars_saved || 0),
         process.env,
-        sip.costGuardOverrides
+        sip.costGuardOverrides,
+        sip.spendLedger.getEntries()
       );
       costSummary.geminiBudget = sip.getGeminiBudgetStatus();
 

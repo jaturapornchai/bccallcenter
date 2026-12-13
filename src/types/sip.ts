@@ -299,7 +299,9 @@ export interface CallShieldState {
 
 export interface GeminiBudgetStatus {
   allowed: boolean;
-  reason: "daily_budget_exceeded" | "monthly_budget_exceeded" | null;
+  reason: "credit_expired" | "daily_budget_exceeded" | "monthly_budget_exceeded" | null;
+  creditExpiresOn: string | null;
+  creditExpired: boolean;
   dateKey: string;
   monthKey: string;
   todayCalls: number;
@@ -315,6 +317,8 @@ export interface GeminiBudgetStatus {
   monthlyBudgetThb: string;
   perCallBudgetMicroThb: string;
   perCallBudgetThb: string;
+  dailyRemainingMicroThb: string;
+  monthlyRemainingMicroThb: string;
   dailyRemainingThb: string;
   monthlyRemainingThb: string;
   dailyPct: number;

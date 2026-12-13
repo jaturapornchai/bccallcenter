@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   calculateCallCost,
   evaluateGeminiBudget,
@@ -9,6 +12,7 @@ import {
   summarizeCallCosts,
   unitsToMicroThb,
 } from "../lib/call-cost.mjs";
+import { GeminiSpendLedger } from "../lib/gemini-spend-ledger.mjs";
 
 console.log("[1/4] Testing BigInt decimal precision (0.1 + 0.2 & rounding boundaries)...");
 {
@@ -172,14 +176,61 @@ console.log("[5/5] Testing Gemini Live cost-guard config, Bangkok calendar bound
   assert.equal(monthlyBlocked.allowed, false);
   assert.equal(monthlyBlocked.reason, "monthly_budget_exceeded");
 
-  // Budget = "0" disables cap enforcement
+  // Budget = "0" disables cap enforcement (keep credit expiry disabled here too)
   const unlimitedCfg = getCostGuardConfig({
     GEMINI_DAILY_BUDGET_THB: "0",
     GEMINI_MONTHLY_BUDGET_THB: "0",
+    GEMINI_FREE_CREDIT_UNTIL: "0",
   });
   const unlimitedState = evaluateGeminiBudget(logs, { config: unlimitedCfg, now, inFlightMicroThb: 99_000_000n });
   assert.equal(unlimitedState.allowed, true);
   assert.equal(unlimitedState.reason, null);
+
+  // Credit expiration hard stop: allowed on 2027-11-15, blocked on 2027-11-16
+  const expCfg = getCostGuardConfig({ GEMINI_FREE_CREDIT_UNTIL: "2027-11-15" });
+  assert.equal(
+    evaluateGeminiBudget([], { config: expCfg, now: new Date("2027-11-15T12:00:00Z") }).allowed,
+    true
+  );
+  const expiredState = evaluateGeminiBudget([], { config: expCfg, now: new Date("2027-11-16T00:00:00Z") });
+  assert.equal(expiredState.allowed, false);
+  assert.equal(expiredState.creditExpired, true);
+  assert.equal(expiredState.reason, "credit_expired");
+}
+
+console.log("[6/6] Testing append-only GeminiSpendLedger & zero double-count reconciliation...");
+{
+  const tmpLedger = path.join(os.tmpdir(), `yalecom-ledger-${Date.now()}.json`);
+  try {
+    const ledger = new GeminiSpendLedger(tmpLedger);
+    ledger.record({
+      sessionId: "sess-1",
+      startedAt: "2026-12-14T01:00:00Z",
+      microThb: "3000000",
+      engine: "gemini_live",
+    });
+    // Reload from disk (simulating restart after call-memory.json rotated/trimmed sess-1)
+    const ledger2 = new GeminiSpendLedger(tmpLedger);
+    const entries = ledger2.getEntries();
+    assert.equal(entries.length, 1);
+
+    const cfg = getCostGuardConfig({ GEMINI_DAILY_BUDGET_THB: "50.00", GEMINI_MONTHLY_BUDGET_THB: "700.00" });
+    const now = new Date("2026-12-14T05:00:00Z");
+
+    // Survives when logs array is empty
+    const fromLedgerOnly = evaluateGeminiBudget([], { config: cfg, now, ledgerEntries: entries });
+    assert.equal(fromLedgerOnly.todayThb, "3.00");
+
+    // Duplicate sessionId in both ledgerEntries and logs must NOT double-count!
+    const dedupCheck = evaluateGeminiBudget(
+      [{ sessionId: "sess-1", startedAt: "2026-12-14T01:00:00Z", aiEngine: "gemini_live", cost: { engine: "gemini_live", totalMicroThb: "3000000" } }],
+      { config: cfg, now, ledgerEntries: entries }
+    );
+    assert.equal(dedupCheck.todayThb, "3.00");
+    assert.equal(dedupCheck.todayCalls, 1);
+  } finally {
+    try { fs.unlinkSync(tmpLedger); } catch {}
+  }
 }
 
 console.log("ALL CALL COST ACCOUNTING TESTS PASSED!");
