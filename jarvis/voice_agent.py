@@ -4808,9 +4808,19 @@ def make_app(stream, public=False):
     async def post_brain_ask(body: dict):
         q = str(body.get("query") or "").strip()
         lang = str(body.get("lang") or "th").strip() or "th"
-        max_chars = max(500, min(4000, int(body.get("max_chars") or 2200)))
+        max_chars = max(400, min(4000, int(body.get("max_chars") or 1100)))
         if not q:
             return {"ok": True, "found": False, "source": "empty", "content": ""}
+
+        def _compact_local(text: str) -> str:
+            """Strip Markdown/metadata noise on local CPU (0 cloud tokens) while preserving all facts, menus, numbers."""
+            s = re.sub(r"^\[quick_answer:[^\]]*\]\s*", "", str(text or "").strip())
+            s = re.sub(r"\[\[([^\]]+)\]\]", r"\1", s)
+            s = re.sub(r"[#*_`]+", "", s)
+            s = re.sub(r"[ \t]+", " ", s)
+            s = re.sub(r"\n{2,}", "\n", s).strip()
+            return s[:max_chars]
+
         # 1) Check admin-taught & judge-verified QA_CACHE first (<5ms, 100% consistent with J.A.R.V.I.S)
         cached = QA_CACHE.lookup(q, lang=lang, phone_mode=True)
         if cached and cached.get("sentences"):
@@ -4820,19 +4830,21 @@ def make_app(stream, public=False):
                     "ok": True,
                     "found": True,
                     "source": "qa_cache_taught" if cached.get("taught") else "qa_cache",
-                    "content": ans_text[:max_chars],
+                    "content": _compact_local(ans_text),
                 }
         # 2) Query embedded BrainMirror (PyThaiNLP 160+ accounting dict + pgvector HNSW + Adaptive Pass-2, user-zone locked)
         if BRAIN_MIRROR.ready:
             try:
-                ans = BRAIN_MIRROR.quick_answer(q, audience="user", mode="ultra", max_chars=max_chars, include_media=False)
+                ans = BRAIN_MIRROR.quick_answer(
+                    q, audience="user", mode="ultra", max_chars=min(2200, max_chars + 450), include_media=False
+                )
                 if ans and not _is_brain_abstain(ans):
-                    return {"ok": True, "found": True, "source": "brain_mirror", "content": str(ans)[:max_chars]}
+                    return {"ok": True, "found": True, "source": "brain_mirror", "content": _compact_local(ans)}
                 nearby = BRAIN_MIRROR.search_nearby(
-                    q, audience="user", limit_notes=2, limit_menus=4, max_chars_per_note=min(1100, max_chars // 2), min_score=10.0
+                    q, audience="user", limit_notes=2, limit_menus=4, max_chars_per_note=min(800, max_chars), min_score=10.0
                 )
                 if nearby:
-                    return {"ok": True, "found": True, "source": "brain_mirror_nearby", "content": str(nearby)[:max_chars]}
+                    return {"ok": True, "found": True, "source": "brain_mirror_nearby", "content": _compact_local(nearby)}
             except Exception as exc:
                 log.warning("Unified /brain/ask mirror error: %s", exc)
         return {"ok": True, "found": False, "source": "none", "content": ""}
