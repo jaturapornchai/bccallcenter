@@ -15,7 +15,8 @@ if os.path.exists(_env := os.path.join(BASE_DIR, ".env")):
 # Also load ONLY shared AI/TTS/Brain-PG keys from root ../.env.local (never pull Next.js PORT=3000!)
 _SHARED_ROOT_KEYS = {
     "ELEVENLABS_API_KEY", "ELEVENLABS_VOICE_ID", "ELEVENLABS_MODEL_ID", "ELEVENLABS_ECONOMY_MODE", "TTS_PROVIDER",
-    "GEMINI_API_KEY", "GEMINI_TTS_MODEL", "GEMINI_TTS_VOICE",
+    "GEMINI_API_KEY", "GEMINI_LIVE_API_KEY", "GEMINI_TTS_MODEL", "GEMINI_TTS_VOICE",
+    "JARVIS_LLM_BASE_URL", "JARVIS_LLM_MODEL", "JARVIS_LLM_API_KEY",
     "OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_API_KEY",
     "BRAIN_PG_HOST", "BRAIN_PG_PORT", "BRAIN_PG_DB", "BRAIN_PG_USER", "BRAIN_PG_PASSWORD",
     "BRAIN_PG_ENABLED", "BRAIN_EMBED_URL", "BRAIN_EMBED_MODEL",
@@ -47,14 +48,25 @@ FINAL_STT_MODEL_DIR = os.environ.get("FINAL_STT_MODEL_DIR", os.path.join(BASE_DI
 MULTI_STT_MODEL = os.environ.get("MULTI_STT_MODEL", "mobiuslabsgmbh/faster-whisper-large-v3-turbo")
 FINAL_STT_COMPUTE_TYPE = "int8_float16"
 
-# --- LLMs: the boss and the judge on Ollama Cloud (DeepSeek latest) ---
-# ลุงจืด 2026-11-24: use Ollama Cloud only (https://ollama.com/v1, OLLAMA_MODEL / OLLAMA_API_KEY from .env.local).
+# --- LLMs: the boss and the judge (OpenAI-compatible: Gemini 3.1 Flash-Lite / DeepSeek / Ollama Cloud) ---
 OLLAMA_BASE_URL = (os.environ.get("OLLAMA_BASE_URL") or "https://ollama.com").strip().rstrip("/")
 OLLAMA_MODEL = (os.environ.get("OLLAMA_MODEL") or "deepseek-v4.1-flash").strip()
 OLLAMA_API_KEY = os.environ.get("OLLAMA_API_KEY", "").strip()
-DEEPSEEK_API_KEY = OLLAMA_API_KEY
-DEEPSEEK_URL = OLLAMA_BASE_URL if OLLAMA_BASE_URL.endswith("/v1") else f"{OLLAMA_BASE_URL}/v1"
-DEEPSEEK_MODEL = OLLAMA_MODEL
+_JARVIS_LLM_BASE = (os.environ.get("JARVIS_LLM_BASE_URL") or "").strip().rstrip("/")
+_JARVIS_LLM_MODEL = (os.environ.get("JARVIS_LLM_MODEL") or "").strip()
+_JARVIS_LLM_KEY = (
+    os.environ.get("JARVIS_LLM_API_KEY")
+    or (os.environ.get("GEMINI_LIVE_API_KEY") or os.environ.get("GEMINI_API_KEY") if "googleapis.com" in _JARVIS_LLM_BASE else "")
+    or ""
+).strip()
+if _JARVIS_LLM_BASE and _JARVIS_LLM_KEY:
+    DEEPSEEK_URL = _JARVIS_LLM_BASE
+    DEEPSEEK_MODEL = _JARVIS_LLM_MODEL or "gemini-3.1-flash-lite"
+    DEEPSEEK_API_KEY = _JARVIS_LLM_KEY
+else:
+    DEEPSEEK_API_KEY = OLLAMA_API_KEY
+    DEEPSEEK_URL = OLLAMA_BASE_URL if OLLAMA_BASE_URL.endswith("/v1") else f"{OLLAMA_BASE_URL}/v1"
+    DEEPSEEK_MODEL = OLLAMA_MODEL
 DEEPSEEK_TIMEOUT = 15  # seconds without a byte before the turn gives up
 # low = stick to the sources: a model default of 0.6 gave a different, partly invented gold price on every run
 LLM_TEMPERATURE = float(os.environ.get("LLM_TEMPERATURE", "0.2"))

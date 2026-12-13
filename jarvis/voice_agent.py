@@ -2351,11 +2351,13 @@ def deepseek_tokens(messages, calls, tools, choice=None, max_tokens=None, model=
             for choice in json.loads(line[6:]).get("choices") or []:
                 delta = choice.get("delta") or {}
                 for tc in delta.get("tool_calls") or []:
-                    p = parts.setdefault(tc["index"], {"id": "", "name": "", "args": ""})
+                    p = parts.setdefault(tc.get("index", 0), {"id": "", "name": "", "args": "", "extra_content": None})
                     fn = tc.get("function") or {}
                     p["id"] += tc.get("id") or ""
                     p["name"] += fn.get("name") or ""
                     p["args"] += fn.get("arguments") or ""
+                    if tc.get("extra_content") and not p["extra_content"]:
+                        p["extra_content"] = tc.get("extra_content")
                 if markup:  # past the start of the markup: no more words for the caller
                     markup += delta.get("content") or ""
                     continue
@@ -2372,12 +2374,15 @@ def deepseek_tokens(messages, calls, tools, choice=None, max_tokens=None, model=
     if markup and not parts and tools:  # with no tools offered there is nothing to run: the markup just goes
         log.info("DeepSeek wrote its tool call as text: %s", ", ".join(c["name"] for c in dsml_calls(markup)) or "none whole")
         calls.extend(dsml_calls(markup))
-    for p in parts.values():
+    for idx, p in enumerate(parts.values()):
         try:
             args = json.loads(p["args"] or "{}")
         except ValueError:  # broken JSON: run_tool then tells the boss the call failed
             args = {}
-        calls.append({"id": p["id"], "name": p["name"], "args": args if isinstance(args, dict) else {}})
+        item = {"id": p["id"] or f"call_{idx}", "name": p["name"], "args": args if isinstance(args, dict) else {}}
+        if p.get("extra_content"):
+            item["extra_content"] = p["extra_content"]
+        calls.append(item)
 
 
 def llm_tokens(messages, calls, tools, choice=None, max_tokens=None, model=None):
@@ -4051,7 +4056,12 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             if not calls:
                 break
             messages.append({"role": "assistant", "content": " ".join(said[said_before:]), "tool_calls": [
-                {"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["args"], ensure_ascii=False)}}
+                {
+                    "id": c["id"],
+                    "type": "function",
+                    "function": {"name": c["name"], "arguments": json.dumps(c["args"], ensure_ascii=False)},
+                    **({"extra_content": c["extra_content"]} if c.get("extra_content") else {}),
+                }
                 for c in calls]})
             texts = yield from dispatch([(c["name"], c["args"]) for c in calls], said, turn, tools)
             messages += [{"role": "tool", "tool_call_id": c["id"], "content": text} for c, text in zip(calls, texts)]
