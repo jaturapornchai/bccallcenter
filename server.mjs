@@ -51,6 +51,7 @@ const sip = new SipEngine({
   geminiLiveApiKey: process.env.GEMINI_LIVE_API_KEY || "",
   geminiLiveModel: process.env.GEMINI_LIVE_MODEL || "gemini-4-live",
   geminiLiveVoice: process.env.GEMINI_LIVE_VOICE || "Orus",
+  postCallQaMode: process.env.POST_CALL_QA_MODE || "antigravity",
   ollamaBaseUrl: process.env.OLLAMA_BASE_URL || "https://ollama.com",
   ollamaModel: process.env.OLLAMA_MODEL || "deepseek-v4.1-flash",
   ollamaApiKey: process.env.OLLAMA_API_KEY || "",
@@ -148,13 +149,14 @@ app.prepare().then(async () => {
   }
 
   async function executeQualityReview(reason = "scheduled") {
+    const useAntigravityQa = (process.env.POST_CALL_QA_MODE || "antigravity").toLowerCase() === "antigravity";
     const res = await runQualityReviewCycle({
       callMemory: sip.memory,
       brainStore,
       qualityStore,
       ollamaBaseUrl: process.env.OLLAMA_BASE_URL || "https://ollama.com",
       ollamaModel: process.env.OLLAMA_MODEL || "deepseek-v4.1-flash",
-      ollamaApiKey: process.env.OLLAMA_API_KEY || "",
+      ollamaApiKey: useAntigravityQa ? "" : (process.env.OLLAMA_API_KEY || ""),
       intervalMs: QUALITY_REVIEW_INTERVAL_MS,
     });
     if (!res?.skipped) {
@@ -190,11 +192,75 @@ app.prepare().then(async () => {
         activeCalls,
         trunkStatus: sip.trunk?.status || "unknown",
         aiVoiceMode: sip.aiVoiceMode,
+        postCallQaMode: sip.postCallQaMode,
         geminiLiveAvailable: Boolean(sip.geminiLiveApiKey),
         lastRegisterAt: lastRegAt,
         registerAgeSec,
         uptimeSec: Math.floor(process.uptime()),
       });
+    }
+
+    if (urlPath === "/api/internal/qa-pending" && req.method === "GET") {
+      if (!isDirectLoopback(req)) {
+        return sendJson(res, 403, { ok: false, error: "Forbidden" });
+      }
+      const pending = sip.memory
+        .listCallLogs(60)
+        .filter(
+          (l) =>
+            l.status !== "active" &&
+            Array.isArray(l.messages) &&
+            l.messages.length > 0 &&
+            (l.analysisStatus !== "done" || Boolean(l.analysis?.error))
+        )
+        .slice(0, 10)
+        .map((l) => ({
+          phone: l.phone,
+          sessionId: l.sessionId,
+          startedAt: l.startedAt,
+          endedAt: l.endedAt,
+          durationSec: l.durationSec,
+          aiEngine: l.aiEngine || "jarvis",
+          analysisStatus: l.analysisStatus,
+          prevError: l.analysis?.error || null,
+          messages: l.messages,
+        }));
+      return sendJson(res, 200, { ok: true, count: pending.length, pending });
+    }
+
+    if (urlPath === "/api/internal/qa-submit" && req.method === "POST") {
+      if (!isDirectLoopback(req)) {
+        return sendJson(res, 403, { ok: false, error: "Forbidden" });
+      }
+      try {
+        const body = await readJsonBody(req, 65536);
+        const resApply = sip.applyExternalQaAnalysis(
+          String(body.phone || ""),
+          String(body.sessionId || ""),
+          body.analysis || {}
+        );
+        if (!resApply.ok) {
+          return sendJson(res, resApply.status || 400, resApply);
+        }
+        const mi = resApply.analysis?.missingInfo;
+        if (mi) {
+          qualityStore.upsertRequest({
+            title: mi.title,
+            question: mi.question,
+            reason: mi.reason,
+            neededInfo: mi.neededInfo,
+            category: mi.category,
+            priority: mi.priority,
+            source: "antigravity_qa",
+            sessionId: String(body.sessionId || ""),
+          });
+          broadcastDataSync("quality");
+        }
+        broadcastDataSync("analytics");
+        return sendJson(res, 200, { ok: true, sessionId: body.sessionId, analysis: resApply.analysis });
+      } catch (err) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
     }
 
     if (urlPath === "/api/internal/sip-reregister" && req.method === "POST") {

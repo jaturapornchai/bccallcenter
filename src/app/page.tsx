@@ -1697,7 +1697,7 @@ function CallLogList({ logs, onOpen }: { logs: CallLogEntry[]; onOpen: (sessionI
                 </>
               ) : (
                 <span className={`cc-chip ${log.analysisStatus === "error" || log.analysis?.error ? "tone-danger" : "tone-idle"}`}>
-                  {log.analysisStatus === "error" || log.analysis?.error ? "วิเคราะห์ไม่สำเร็จ" : "ยังไม่วิเคราะห์"}
+                  {log.analysisStatus === "error" || log.analysis?.error ? "วิเคราะห์ไม่สำเร็จ" : "รอวิเคราะห์ QA"}
                 </span>
               )}
               <ChevronRight className="h-4 w-4 cc-dim" />

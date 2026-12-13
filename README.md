@@ -41,7 +41,7 @@
 
 | ส่วนการทำงาน | บริการ / โมเดลที่ใช้จริง | โหมดประหยัดต้นทุน & แคช | บทบาทและค่าพารามิเตอร์จริงในระบบ |
 | :--- | :--- | :--- | :--- |
-| **Full-Duplex Native Audio (สลับโหมดได้)** | **Google Gemini Live 4 (`models/gemini-4-live`)** (`lib/gemini-live-bridge.mjs`) | สลับสดผ่าน UI (`AI_VOICE_MODE=gemini_live`) + `contextWindowCompression` + `sessionResumption` | คุยสดสองทาง **True Full-Duplex** (`16 kHz` input / `24 kHz` output ↔ `8 kHz PCMU`), พูดแทรกหยุดพูดทันที (`START_OF_ACTIVITY_INTERRUPTS`), ถอดเสียงสองฝั่งเรียลไทม์ และเรียกค้นคลังสมอง BC (`search_bc_brain` / `lookup_menu` / `leave_message`) ในโปรเซส พร้อม Fail-Soft กลับ J.A.R.V.I.S อัตโนมัติ |
+| **Full-Duplex Native Audio (สลับโหมดได้)** | **Google Gemini Live 4 (`models/gemini-4-live`)** (`lib/gemini-live-bridge.mjs`) | สลับสดผ่าน UI (`AI_VOICE_MODE=gemini_live`), `temperature=0.1`, `thinkingLevel=MINIMAL` | คุยสดสองทาง **True Full-Duplex** (`16 kHz` input / `24 kHz` output ↔ `8 kHz PCMU`), พูดแทรกหยุดพูดทันที (`START_OF_ACTIVITY_INTERRUPTS`), ล็อกห้ามเดา/แต่งราคาและ URL (`hasPriceInResults` / `hasUrlInResults`), เรียกค้นสมอง BC `<220ms` และ Fail-Soft กลับ J.A.R.V.I.S อัตโนมัติ |
 | **LLM สมองสนทนา + Judge** | **`deepseek-v4.1-flash`** ผ่าน **Ollama Cloud** (`https://ollama.com/v1`) | **`QA_CACHE` (`0` Token)** + ข้าม `bootstrap_pack` ซ้ำเมื่อค้นเจอแล้ว | `reasoning_effort="none"`, `LLM_TEMPERATURE=0.2`, `PHONE_HISTORY_TURNS=6`, `LLM_PHONE_MAX_TOKENS=360` + `DeepSeekJudge` + `grounding.py` ตรวจตัวเลขและคำเทียบแหล่งจริงทุกประโยค |
 | **Cloud TTS หลัก (0 GPU VRAM)** | **ElevenLabs `eleven_v4_turbo`** (`jarvis/elevenlabs_tts.py`) | **`ELEVENLABS_ECONOMY_MODE=true`** + **Disk Cache `2,000 MB`** | Streaming `pcm_24000`, `stability=0.65`, `similarity_boost=0.72`, `style=0.0`, ปิด speaker boost, รวมคีย์แคชทุกโทนอารมณ์เป็นหนึ่งเดียว เก็บไฟล์เสียงลง `jarvis/cache/tts/` เพื่อเล่นซ้ำที่ `0` เครดิต |
 | **Cloud TTS ทางเลือก** | **Google Gemini TTS `gemini-3.8-flash-tts`** (`jarvis/gemini_tts.py`) | สลับผ่าน `TTS_PROVIDER=gemini` | รองรับการใช้งานแทน ElevenLabs ได้ทันทีผ่าน env var |
@@ -142,6 +142,7 @@ flowchart LR
 | `PORT` / `JARVIS_URL` / `AUTO_ANSWER_AI` | พอร์ตเว็บ (`3000`), Endpoint J.A.R.V.I.S (`http://127.0.0.1:7861`), เปิด AI รับสายอัตโนมัติ (`true`) |
 | `AI_VOICE_MODE` / `GEMINI_LIVE_API_KEY` / `GEMINI_LIVE_MODEL` / `GEMINI_LIVE_VOICE` | โหมดเสียงเริ่มต้น (`jarvis` หรือ `gemini_live` Full-Duplex), API Key, รุ่นโมเดล (`gemini-4-live`) และเสียงพูด (`Orus`) |
 | `COST_USD_TO_THB` / `COST_SIP_PER_MIN_THB` | อัตราแลกเปลี่ยนบาท/ดอลลาร์ (`34.00`) และค่าเช่าคู่สายเฉลี่ยต่อนาทีสำหรับคำนวณค่าใช้จ่ายต่อสาย (ค่าเริ่มต้น `0.00`) |
+| `POST_CALL_QA_MODE` | โหมดวิเคราะห์ QA หลังวางสาย: `antigravity` (วิเคราะห์ฟรีผ่าน Antigravity Cron ผ่าน `/api/internal/qa-pending` + `/api/internal/qa-submit`) หรือ `ollama` |
 | `OLLAMA_BASE_URL` / `OLLAMA_MODEL` / `OLLAMA_API_KEY` | Endpoint Ollama Cloud (`https://ollama.com`), โมเดล (`deepseek-v4.1-flash`) และ API Key |
 | `GOOGLE_CLIENT_ID` / `ADMIN_EMAIL` / `ADMIN_EMAILS` | Google OAuth Web Client ID และรายการอีเมลผู้ดูแลระบบ (คั่นหลายบัญชีด้วย `,`) |
 | `AUTH_COOKIE_SECRET` | คีย์สุ่ม 64 ตัวอักษรสำหรับลงนาม `HttpOnly` Session Cookie |

@@ -343,7 +343,7 @@ function AnalysisState({ log }: { log: CallLogEntry }) {
   }
   if (log.analysis) return <AnalysisBody analysis={log.analysis} />;
   return (
-    <div className="cc-empty px-4 py-6 text-center text-xs">ยังไม่มีผลวิเคราะห์ QA ของสายนี้ — กด “วิเคราะห์ใหม่ (DeepSeek)” เพื่อเริ่มวิเคราะห์</div>
+    <div className="cc-empty px-4 py-6 text-center text-xs">รอระบบ Antigravity วิเคราะห์ QA อัตโนมัติ (รอบทุก 5 นาที)</div>
   );
 }
 
@@ -681,7 +681,7 @@ export function CallQaDrawer({
                 className="cc-btn cc-btn--tone tone-ai h-9"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${analyzing ? "animate-spin" : ""}`} />
-                <span>{analyzing ? "กำลังวิเคราะห์..." : "วิเคราะห์ใหม่ (DeepSeek)"}</span>
+                <span>{analyzing ? "กำลังวิเคราะห์..." : "ส่งวิเคราะห์ QA ใหม่"}</span>
               </button>
             )}
           </div>
