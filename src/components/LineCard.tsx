@@ -16,6 +16,7 @@ import {
   PhoneIncoming,
   PhoneOff,
   Play,
+  ShieldBan,
   Smile,
   Sparkles,
   Timer,
@@ -40,6 +41,7 @@ interface LineCardProps {
   onAttachAi: (lineId: number) => void;
   onViewCallerHistory?: (phone: string) => void;
   onChangeLanguage?: (lineId: number, language: string | null) => void;
+  onBlockCaller?: (phone: string) => void;
   meter?: { in: number; out: number };
   readOnly?: boolean;
 }
@@ -117,6 +119,7 @@ const CALL_STATUS: Record<string, { label: string; tone: SignalTone | "danger" }
   cancelled: { label: "ยกเลิกสาย", tone: "held" },
   busy: { label: "สายไม่ว่าง", tone: "held" },
   failed: { label: "ไม่สำเร็จ", tone: "danger" },
+  blocked: { label: "บล็อกกันแกล้ง", tone: "danger" },
 };
 
 export function callStatusMeta(status: string): { label: string; tone: SignalTone | "danger" } {
@@ -220,6 +223,7 @@ export function LineCard({
   onAttachAi,
   onViewCallerHistory,
   onChangeLanguage,
+  onBlockCaller,
   meter,
   readOnly = false,
 }: LineCardProps) {
@@ -411,6 +415,17 @@ export function LineCard({
                 <PhoneOff className="h-4 w-4" />
                 <span>ปฏิเสธ</span>
               </button>
+              {onBlockCaller && line.remoteNumber && (
+                <button
+                  type="button"
+                  onClick={() => onBlockCaller(line.remoteNumber)}
+                  className="cc-btn cc-btn--tone tone-danger h-10 px-2.5 text-xs"
+                  title="บล็อกเบอร์นี้และปฏิเสธทันที (กันแกล้ง)"
+                >
+                  <ShieldBan className="h-3.5 w-3.5" />
+                  <span>บล็อก</span>
+                </button>
+              )}
             </>
           )}
 
@@ -479,6 +494,18 @@ export function LineCard({
                 {isHeld ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
                 <span>{isHeld ? "คุยต่อ" : "พักสาย"}</span>
               </button>
+
+              {onBlockCaller && line.remoteNumber && (
+                <button
+                  type="button"
+                  onClick={() => onBlockCaller(line.remoteNumber)}
+                  className="cc-btn cc-btn--tone tone-danger"
+                  title="บล็อกเบอร์นี้ถาวรและวางสายทันที (กันแกล้ง)"
+                >
+                  <ShieldBan className="h-3.5 w-3.5" />
+                  <span>บล็อก</span>
+                </button>
+              )}
 
               <button type="button" onClick={() => onHangup(line.lineId)} className="cc-btn cc-btn--solid tone-danger">
                 <PhoneOff className="h-3.5 w-3.5" />

@@ -235,8 +235,66 @@ export interface CallHistoryEntry {
   at: string;
   direction: "inbound" | "outbound";
   number: string;
-  status: "answered" | "missed" | "rejected" | "cancelled" | "failed" | "busy";
+  status: "answered" | "missed" | "rejected" | "cancelled" | "failed" | "busy" | "blocked";
   durationSec: number;
+}
+
+export interface CallShieldConfig {
+  enabled: boolean;
+  maxConcurrentPerCaller: number;
+  burstMaxCalls: number;
+  burstWindowSec: number;
+  burstBanMin: number;
+  shortCallMaxSec: number;
+  shortCallMaxCount: number;
+  shortCallWindowMin: number;
+  shortCallBanMin: number;
+  hourlyMaxCalls: number;
+  hourlyBanMin: number;
+  globalFloodMaxInvites: number;
+  globalFloodWindowSec: number;
+  silentPrankSec: number;
+  autoPermanentAfterStrikes: number;
+}
+
+export interface CallShieldBlockedEntry {
+  phone: string;
+  reason: string;
+  blockedAt: string;
+  expiresAt: string | null;
+  manual: boolean;
+  strikes: number;
+}
+
+export interface CallShieldWhitelistEntry {
+  phone: string;
+  note: string;
+  addedAt: string;
+}
+
+export interface CallShieldEvent {
+  id: string;
+  at: string;
+  phone: string;
+  rule: string;
+  reason: string;
+  sipCode: number;
+  action: string;
+}
+
+export interface CallShieldState {
+  config: CallShieldConfig;
+  blocked: CallShieldBlockedEntry[];
+  whitelist: CallShieldWhitelistEntry[];
+  events: CallShieldEvent[];
+  stats: {
+    totalBlocked: number;
+    autoBans: number;
+    silentPranksCut: number;
+    activeBlockedCount: number;
+    whitelistCount: number;
+    blockedToday: number;
+  };
 }
 
 export interface GeminiBudgetStatus {
@@ -284,4 +342,5 @@ export interface ConsoleState {
   callers?: CallerRecord[];
   callLogs?: CallLogEntry[];
   crm?: CrmState;
+  shield?: CallShieldState;
 }

@@ -52,6 +52,7 @@ import { AuthControls } from "@/components/AuthControls";
 import type { AuthState } from "@/components/AuthControls";
 import { BrainWorkspace } from "@/components/BrainWorkspace";
 import { CallQaDrawer, formatScore, scoreTone, sentimentMeta } from "@/components/CallQaDrawer";
+import { CallShieldPanel } from "@/components/CallShieldPanel";
 import { CallbackAlertPanel, CallbackTicketList } from "@/components/CallbackAlertPanel";
 import { CrmWorkspace } from "@/components/CrmWorkspace";
 import { JeadInfoRequestPanel } from "@/components/JeadInfoRequestPanel";
@@ -1157,6 +1158,11 @@ export default function ConsolePage() {
                           );
                         }
                       }}
+                      onBlockCaller={(phone) => {
+                        if (sendCmd({ type: "shieldBlock", phone, reason: "บล็อกด่วนจากแผงรับสาย (ก่อกวน/แกล้งโทร)", durationMin: 0 })) {
+                          setToast(`บล็อกเบอร์ ${formatPhone(phone)} และตัดสายเรียบร้อยแล้ว`);
+                        }
+                      }}
                     />
                   ))}
                 </div>
@@ -1166,9 +1172,39 @@ export default function ConsolePage() {
                   <span>SIP UDP :</span>
                   <span className="font-mono tabular-nums">{state.trunk.port}</span>
                   <span>
-                    • {aiVoiceMode === "gemini_live" ? "Gemini Live 4 Full-Duplex" : "WebRTC J.A.R.V.I.S Bridge"} • CRM Active
+                    • {aiVoiceMode === "gemini_live" ? "Gemini Live 4 Full-Duplex" : "WebRTC J.A.R.V.I.S Bridge"} • Call Shield {state.shield?.config?.enabled === false ? "OFF" : "ON"} • CRM Active
                   </span>
                 </p>
+
+                <CallShieldPanel
+                  shield={state.shield}
+                  readOnly={isReadOnly}
+                  onToggleEnabled={(enabled) => {
+                    if (sendCmd({ type: "shieldSetEnabled", enabled })) {
+                      setToast(enabled ? "เปิดเกราะป้องกันการยิงสาย / คนแกล้งแล้ว" : "ปิดเกราะป้องกันชั่วคราวแล้ว");
+                    }
+                  }}
+                  onBlockNumber={(phone, reason, durationMin) => {
+                    if (sendCmd({ type: "shieldBlock", phone, reason, durationMin })) {
+                      setToast(`เพิ่มเบอร์ ${formatPhone(phone)} เข้ารายการบล็อกแล้ว`);
+                    }
+                  }}
+                  onUnblockNumber={(phone) => {
+                    if (sendCmd({ type: "shieldUnblock", phone })) {
+                      setToast(`ปลดบล็อกเบอร์ ${formatPhone(phone)} เรียบร้อยแล้ว`);
+                    }
+                  }}
+                  onAddWhitelist={(phone, note) => {
+                    if (sendCmd({ type: "shieldWhitelistAdd", phone, note })) {
+                      setToast(`เพิ่มเบอร์ ${formatPhone(phone)} เข้า Whitelist แล้ว`);
+                    }
+                  }}
+                  onRemoveWhitelist={(phone) => {
+                    if (sendCmd({ type: "shieldWhitelistRemove", phone })) {
+                      setToast(`ลบเบอร์ ${formatPhone(phone)} ออกจาก Whitelist แล้ว`);
+                    }
+                  }}
+                />
               </section>
 
               {/* Right: post-call QA, caller memory, recent calls */}

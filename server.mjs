@@ -52,6 +52,7 @@ const sip = new SipEngine({
   geminiLiveModel: process.env.GEMINI_LIVE_MODEL || "gemini-4-live",
   geminiLiveVoice: process.env.GEMINI_LIVE_VOICE || "Orus",
   postCallQaMode: process.env.POST_CALL_QA_MODE || "antigravity",
+  shieldWhitelist: process.env.SHIELD_WHITELIST || "",
   ollamaBaseUrl: process.env.OLLAMA_BASE_URL || "https://ollama.com",
   ollamaModel: process.env.OLLAMA_MODEL || "deepseek-v4.1-flash",
   ollamaApiKey: process.env.OLLAMA_API_KEY || "",
@@ -193,6 +194,8 @@ app.prepare().then(async () => {
         trunkStatus: sip.trunk?.status || "unknown",
         aiVoiceMode: sip.aiVoiceMode,
         postCallQaMode: sip.postCallQaMode,
+        shieldEnabled: Boolean(sip.shield?.config?.enabled),
+        shieldBlockedCount: sip.shield?.blocked?.size || 0,
         geminiLiveAvailable: Boolean(sip.geminiLiveApiKey),
         lastRegisterAt: lastRegAt,
         registerAgeSec,
@@ -1063,6 +1066,43 @@ app.prepare().then(async () => {
             sip.crmDeleteTicket(String(msg.id || ""));
             broadcastToOtherAdmins(ws, `${actor}ลบเคส ${String(msg.id || "")}`);
             break;
+          case "shieldSetEnabled": {
+            sip.shieldSetEnabled(Boolean(msg.enabled));
+            broadcastToOtherAdmins(ws, `${actor}${msg.enabled ? "เปิด" : "ปิด"}เกราะป้องกันการยิงสาย`);
+            break;
+          }
+          case "shieldBlock": {
+            const res = sip.shieldBlockNumber(
+              String(msg.phone || ""),
+              String(msg.reason || "บล็อกโดยผู้ดูแลระบบ"),
+              Number(msg.durationMin || 0)
+            );
+            if (!res.ok) ws.send(JSON.stringify({ type: "error", message: res.error }));
+            else broadcastToOtherAdmins(ws, `${actor}บล็อกเบอร์ก่อกวนแล้ว`);
+            break;
+          }
+          case "shieldUnblock": {
+            sip.shieldUnblockNumber(String(msg.phone || ""));
+            broadcastToOtherAdmins(ws, `${actor}ปลดบล็อกเบอร์แล้ว`);
+            break;
+          }
+          case "shieldWhitelistAdd": {
+            const res = sip.shieldAddWhitelist(String(msg.phone || ""), String(msg.note || ""));
+            if (!res.ok) ws.send(JSON.stringify({ type: "error", message: res.error }));
+            else broadcastToOtherAdmins(ws, `${actor}เพิ่มเบอร์เข้า Whitelist แล้ว`);
+            break;
+          }
+          case "shieldWhitelistRemove": {
+            sip.shieldRemoveWhitelist(String(msg.phone || ""));
+            broadcastToOtherAdmins(ws, `${actor}ลบเบอร์ออกจาก Whitelist แล้ว`);
+            break;
+          }
+          case "shieldUpdateConfig": {
+            const res = sip.shieldUpdateConfig(msg.patch || {});
+            if (!res.ok) ws.send(JSON.stringify({ type: "error", message: res.error }));
+            else broadcastToOtherAdmins(ws, `${actor}อัปเดตเกณฑ์เกราะป้องกันการยิงสายแล้ว`);
+            break;
+          }
           case "setLineLanguage":
             await sip.setLineLanguage(Number(msg.lineId), msg.language ? String(msg.language) : null);
             broadcastToOtherAdmins(ws, `${actor}เปลี่ยนภาษาคู่สาย ${Number(msg.lineId)}`);
