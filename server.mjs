@@ -24,6 +24,12 @@ import { SipEngine } from "./lib/sip-engine.mjs";
 const envPath = path.resolve(process.cwd(), ".env.local");
 if (fs.existsSync(envPath) && typeof process.loadEnvFile === "function") {
   process.loadEnvFile(envPath);
+  for (const k of Object.keys(process.env)) {
+    if (k.startsWith("\uFEFF")) {
+      const clean = k.replace(/^\uFEFF+/, "");
+      if (clean && !process.env[clean]) process.env[clean] = process.env[k];
+    }
+  }
 }
 
 const dev = process.env.NODE_ENV !== "production";
