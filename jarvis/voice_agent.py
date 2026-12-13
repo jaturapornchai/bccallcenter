@@ -1680,7 +1680,7 @@ STATUS = {"web_search": "กำลังค้นหาในอินเทอ�
           "calc": "กำลังคำนวณ", "general_knowledge": "กำลังถามความรู้ทั่วไป"}
 FILLER_TEXT = {
     "hello": "สวัสดีครับ",
-    "phone_intro": "ผมเจาร์วิส ผู้ช่วยเอไออัตโนมัติของบีซีคอลเซ็นเตอร์ครับ ตอนนี้เวอร์ชันล่าสุดคือบีซีเอไอแอคเคาท์ ถามเจาร์วิสได้ในเวอร์ชันใหม่เลยทุกเรื่อง ส่วนถ้าใช้บีซีแอคเคาท์เวอร์ชันเก่าแจ้งฝากเบอร์โทรกลับไว้ในระบบได้ครับ ไม่ทราบว่าขอเรียกคุณชื่ออะไรดีครับ",
+    "phone_intro": "ผมเจาร์วิส ผู้ช่วยเอไออัตโนมัติของบีซีคอลเซ็นเตอร์ครับ ตอนนี้เวอร์ชันล่าสุดคือบีซีเอไอแอคเคาท์ ถามเจาร์วิสได้ในเวอร์ชันใหม่เลยทุกเรื่อง ส่วนถ้าใช้บีซีแอคเคาท์เวอร์ชันเก่าแจ้งฝากเบอร์โทรกลับไว้ในระบบได้ครับ วันนี้มีเรื่องไหนให้ผมช่วยดูแล ถามได้เลยนะครับ",
     "version_notice": "ตอนนี้เวอร์ชันล่าสุดคือบีซีเอไอแอคเคาท์ ถามเจาร์วิสได้ในเวอร์ชันใหม่เลยทุกเรื่อง ส่วนถ้าใช้บีซีแอคเคาท์เวอร์ชันเก่าฝากเบอร์โทรกลับไว้ในระบบได้นะครับ",
     "returning_ask": "วันนี้มีเรื่องไหนให้ผมช่วยดูครับ",
     "wait_th_1": "แป๊บนะครับ",
@@ -2851,7 +2851,8 @@ def _stt_ears_diverge(heard: str, alt_heard: list[str]) -> bool:
 _PHONE_INTENT_HINTS = (
     (re.compile(r"(?:ขนส่ง|ขนทรง|เดลิเวอรี|ส่งของ|รถส่ง|จัดส่ง)"), "ระบบบริหารขนส่ง TMS e-POD ใบส่งของ จัดส่งสินค้า"),
     (re.compile(r"(?:(?:สิบ|หลาย|\d+)\s*สาขา|(?:ห้า|ห้าม|หลาย|\d+)\s*บริษัท|นิติบุคคล).*(?:ยูเซอร์|ผู้ใช้งาน|คน|รุ่น|แบบไหน|ราคา|แพ็กเกจ)|(?:หนึ่งร้อย|ร้อย|\d+)\s*(?:ยูเซอร์|ผู้ใช้งาน|คน).*(?:แบบไหน|รุ่น|ราคา|แพ็กเกจ)", re.I), "ตารางราคาซื้อขาด BC Ai Account 3 รุ่น Concurrent Users คิดราคาตามจำนวนคน หลายนิติบุคคล Enterprise"),
-    (re.compile(r"(?:โปรแกรมเก่า|โประแก็มเก่า|รุ่นห้าจุดห้า|ห้าจุดห้า|bc\s*5\.?5|บีซี\s*5\.?5|champ|ไว้ท่านเก่า|เวอร์ชั[น่]น?เก่า|บ้านเชียง.*เก่า|ย้ายข้อมูล)", re.I), "การย้ายข้อมูลจากโปรแกรมบัญชีเดิม BC 5.5 CHAMP Excel มาเริ่มใช้ BC Ai Account"),
+    (re.compile(r"(?:โปรแกรมเก่า|โประแก็มเก่า|รุ่นห้าจุดห้า|ห้าจุดห้า|bc\s*5\.?5|บีซี\s*5\.?5|champ|ไว้ท่านเก่า|เวอร์?ชั[น่]น?เก่า|เมอร?ชั[น่]น?เก่า|บ้านเชียง.*เก่า|ย้ายข้อมูล)", re.I), "การย้ายข้อมูลจากโปรแกรมบัญชีเดิม BC 5.5 CHAMP Excel มาเริ่มใช้ BC Ai Account"),
+    (re.compile(r"(?:ทำอะไรได้บ้าง|มีฟีเจอร์อะไร|ความสามารถอะไร|ช่วยงานอะไรได้บ้าง|เด่นตรงไหน|จุดเด่นอะไร)", re.I), "ภาพรวมระบบทั้งหมด 15 ระบบ 4 กลุ่มหลัก จุดเด่น BC Ai Account บัญชี สต็อก POS ภาษี AI 17 ประเภทธุรกิจ"),
     (re.compile(r"(?:โป(?:ร|้)?โม(?:เม)?ชั[น่]น?|โปโมชั[น่]น?|promotion|ซ[ืือ]{1,2}\S*แถ[บม]\S*|ของแถม)", re.I), "โปรโมชันอัตโนมัติ 10 รูปแบบ POS ซื้อครบแถม ซื้อคละชิ้นลดราคา เมนู 2015 กำหนดสูตรโปรโมชั่น"),
     (re.compile(r"(?:เว[็็]?[บป]ไซ[ต์ต]{1,2}|เบอร์.*(?:ติดต่อ|ออฟฟิศ|สำนักงาน|บ้านเชียง)|เบลอออฟฟิศ|อยู่ที่ไหน|ที่ตั้ง.*(?:บริษัท|สำนักงาน|ออฟฟิศ)|เชียงใหม่.*อยู่(?:ที่)?ไหน|บ้านเชียง.*(?:อยู่|เบอร์|ติดต่อ|ออฟฟิศ))", re.I), "ช่องทางติดต่อ เว็บไซต์ เบอร์โทร LINE ที่ตั้งสำนักงานกรุงเทพ เชียงใหม่ บริษัท บ้านเชียงซอฟท์"),
     (re.compile(r"(?:หลัง(?:จาก(?:ที่)?)?(?:ได้)?(?:ตกลง)?(?:รับ|ซื้อ|ใช้|สมัคร)โปรแกรม|เริ่ม(?:ต้น)?ใช้งาน|เตรียม(?:ตัว|ข้อมูล).*(?:บริษัท|ร้าน|โปรแกรม)|วันแรก)"), "วันแรกที่เริ่มใช้ BC Ai Account เช็กลิสต์ตั้งค่า เตรียมข้อมูล"),
@@ -2874,9 +2875,19 @@ _PHONE_INTENT_HINTS = (
 )
 
 
+def _normalize_bc_stt_typos(text: str) -> str:
+    """Fix recurring Thai telephony STT homophones for BC Ai Account before brain retrieval."""
+    s = (text or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"\bVC\b|วิซี|บุชี|บีซี่", "BC", s, flags=re.I)
+    s = re.sub(r"เมอร?ชั[น่]น?|เวชั[น่]น?", "เวอร์ชัน", s)
+    return s
+
+
 def _expand_phone_intent_queries(heard: str) -> list[str]:
     """0ms regex intent expander mapping conversational phrasings to canonical BC Brain search keywords."""
-    s = (heard or "").strip()
+    s = _normalize_bc_stt_typos(heard)
     if not s:
         return []
     hints: list[str] = []
@@ -3577,12 +3588,12 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         elif c_calls > 1:
             now += (
                 f"\n(ข้อมูลลูกค้าจากระบบสายเข้า: ลูกค้าเก่าโทรมาครั้งที่ {c_calls}{f' ({c_comp})' if c_comp else ''}{topic_note} "
-                f"— ยังไม่มีชื่อในระบบ.{phone_note} ต้องถามขอชื่อลูกค้าให้สำเร็จอย่างสุภาพ (ตอบเรื่องที่ลูกค้าถามก่อน แล้วขอทราบชื่อต่อท้ายจนกว่าจะได้ชื่อ ห้ามปล่อยผ่านโดยยังไม่ได้ชื่อ))"
+                f"— ยังไม่มีชื่อในระบบ.{phone_note} ห้ามเซ้าซี้หรือถามขอชื่อต่อท้ายทุกเทิร์น ตอบคำถามให้ละเอียดเข้าใจง่ายทันที ถ้าลูกค้าบอกชื่อเองค่อยจำไว้)"
             )
         else:
             now += (
                 f"\n(ข้อมูลลูกค้าจากระบบสายเข้า: ลูกค้าใหม่ยังไม่มีชื่อในระบบ.{phone_note} "
-                f"— ยังไม่มีชื่อในระบบ ต้องถามขอชื่อลูกค้าให้สำเร็จอย่างสุภาพ (ตอบเรื่องที่ลูกค้าถามก่อน แล้วขอทราบชื่อต่อท้ายจนกว่าจะได้ชื่อ ห้ามปล่อยผ่านโดยยังไม่ได้ชื่อ))"
+                f"— ยังไม่มีชื่อในระบบ ห้ามเซ้าซี้หรือถามขอชื่อต่อท้ายทุกเทิร์น ตอบคำถามให้ละเอียดเข้าใจง่ายทันที ถ้าลูกค้าบอกชื่อเองค่อยจำไว้)"
             )
     if alt_heard:
         now += (
@@ -4237,15 +4248,14 @@ def greet(*_, public=False):
         if cur_lang == "th":
             sid_g, hist_g = session(public)
             if c_calls > 1:
-                ask_name = "ไม่ทราบว่าขอเรียกคุณชื่ออะไรดีครับ"
-                full_greet = f"{FILLER_TEXT['hello']} {FILLER_TEXT['version_notice']} {ask_name}"
+                full_greet = f"{FILLER_TEXT['hello']} {FILLER_TEXT['version_notice']} {FILLER_TEXT['returning_ask']}"
                 hist_g.append({"role": "assistant", "content": full_greet})
                 del hist_g[: -2 * C.HISTORY_TURNS]
                 save_session(sid_g, hist_g)
                 CALL_GREET_SENT_AT[cid] = time.monotonic()
                 yield bot_out(FILLER_TEXT["hello"], FILLERS["hello"], lead=0.12)
                 yield bot_out(FILLER_TEXT["version_notice"], _filler_or_speak("version_notice", FILLER_TEXT["version_notice"], "th"), lead=0.08)
-                yield bot_out(ask_name, speak(ask_name, lang_override="th"), lead=0.08)
+                yield bot_out(FILLER_TEXT["returning_ask"], _filler_or_speak("returning_ask", FILLER_TEXT["returning_ask"], "th"), lead=0.08)
                 yield AdditionalOutputs({"kind": "done"})
                 return
             hist_g.append({"role": "assistant", "content": f"{FILLER_TEXT['hello']} {FILLER_TEXT['phone_intro']}"})
@@ -4812,7 +4822,7 @@ def make_app(stream, public=False):
 
     @app.post("/brain/ask")  # Unified Super-Brain for Gemini Live 4: QA_CACHE + brain_mirror (PyThaiNLP + pgvector + Pass-2)
     async def post_brain_ask(body: dict):
-        q = str(body.get("query") or "").strip()
+        q = _normalize_bc_stt_typos(str(body.get("query") or "").strip())
         lang = str(body.get("lang") or "th").strip() or "th"
         max_chars = max(400, min(4000, int(body.get("max_chars") or 1100)))
         if not q:
