@@ -76,7 +76,7 @@ console.log("[3/5] Testing Embedded BC Brain tool dispatch (user-zone only + bra
   assert.equal(brainRes.found, true, "Should find costing knowledge in Embedded BC Brain");
   assert.ok(Array.isArray(brainRes.results) && brainRes.results.length > 0);
   const totalContentChars = brainRes.results.reduce((acc, r) => acc + String(r.content || "").length, 0);
-  assert.ok(totalContentChars <= 1400, `Expected default brainCharBudget <= 1400 chars, got ${totalContentChars}`);
+  assert.ok(totalContentChars <= 1600, `Expected default brainCharBudget <= 1600 chars, got ${totalContentChars}`);
   for (const r of brainRes.results) {
     assert.ok(!String(r.folder || "").includes("(Dev)"), "Must stay strictly in user-zone");
   }

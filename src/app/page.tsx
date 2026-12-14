@@ -82,6 +82,8 @@ const INITIAL_STATE: ConsoleState = {
   geminiLiveModel: "gemini-4-live",
   jarvisUrl: "http://127.0.0.1:7861",
   activeAudioLine: null,
+  unlimitedLines: true,
+  maxLines: 0,
   lines: Array.from({ length: 5 }, (_, i) => ({
     lineId: i + 1,
     state: "idle",
@@ -751,6 +753,14 @@ export default function ConsolePage() {
   const busyCount = useMemo(() => state.lines.filter((l) => l.state !== "idle").length, [state.lines]);
   const aiCount = useMemo(() => state.lines.filter((l) => l.aiActive).length, [state.lines]);
   const idleCount = state.lines.length - busyCount;
+  // ระบบไม่จำกัดคู่สาย (Auto-Scaling): backend ขยาย/ยุบช่องสายเองตามสายเข้าจริง
+  const unlimitedLines = state.unlimitedLines !== false;
+  const lineCapacityLabel = unlimitedLines ? "ไม่จำกัดคู่สาย" : `${state.maxLines ?? state.lines.length} คู่สาย`;
+  const switchboardBadgeLabel = unlimitedLines
+    ? state.lines.length > 5
+      ? `ไม่จำกัด • เปิดอยู่ ${state.lines.length} ช่อง`
+      : "ไม่จำกัดคู่สาย"
+    : lineCapacityLabel;
   const ringingLines = useMemo(() => state.lines.filter((l) => l.state === "ringing_in"), [state.lines]);
   const ringingLine = ringingLines[0];
   const activeAiLine = useMemo(() => state.lines.find((l) => l.aiActive && l.state === "connected"), [state.lines]);
@@ -784,7 +794,7 @@ export default function ConsolePage() {
                 <span className="cc-chip tone-in font-mono tabular-nums">{formatPhone(state.trunk.user)}</span>
               </div>
               <p className="mt-1.5 text-xs leading-none cc-muted">
-                ศูนย์บัญชาการรับสายอัตโนมัติ 5 คู่สาย • {aiVoiceMode === "gemini_live" ? "Gemini Live 4 (Full-Duplex)" : "J.A.R.V.I.S"} + จดจำประวัติการคุยรายเบอร์
+                ศูนย์บัญชาการรับสายอัตโนมัติ {lineCapacityLabel} • {aiVoiceMode === "gemini_live" ? "Gemini Live 4 (Full-Duplex)" : "J.A.R.V.I.S"} + จดจำประวัติการคุยรายเบอร์
               </p>
             </div>
           </div>
@@ -1096,7 +1106,27 @@ export default function ConsolePage() {
           <>
             {/* KPI telemetry */}
             <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <KpiTile tone="in" label="คู่สายว่าง" value={idleCount} suffix={`/ ${state.lines.length}`} meter={idleCount} icon={<Phone className="h-4 w-4" />} />
+              {unlimitedLines ? (
+                <KpiTile
+                  tone="in"
+                  label="คู่สายสแตนด์บาย"
+                  value={idleCount}
+                  suffix="• ขยายอัตโนมัติ"
+                  meter={idleCount}
+                  meterMax={Math.max(5, Math.min(10, state.lines.length))}
+                  icon={<Phone className="h-4 w-4" />}
+                />
+              ) : (
+                <KpiTile
+                  tone="in"
+                  label="คู่สายว่าง"
+                  value={idleCount}
+                  suffix={`/ ${state.lines.length}`}
+                  meter={idleCount}
+                  meterMax={Math.max(5, Math.min(10, state.lines.length))}
+                  icon={<Phone className="h-4 w-4" />}
+                />
+              )}
               <KpiTile tone="live" label="กำลังให้บริการ" value={busyCount} meter={busyCount} icon={<PhoneCall className="h-4 w-4" />} />
               <KpiTile tone="ai" label="J.A.R.V.I.S ดูแล" value={aiCount} meter={aiCount} icon={<Bot className="h-4 w-4" />} />
               <KpiTile
@@ -1114,7 +1144,8 @@ export default function ConsolePage() {
                 <div className="flex flex-wrap items-center justify-between gap-3 px-1">
                   <h2 className="inline-flex items-center gap-2 text-sm font-semibold leading-none cc-text">
                     <Radio className="h-4 w-4" />
-                    <span>แผงรับสาย 5 คู่สาย</span>
+                    <span>แผงรับสายอัตโนมัติ</span>
+                    <span className="cc-chip tone-in">{switchboardBadgeLabel}</span>
                     <span className="cc-chip tone-idle">รับสายเข้าเท่านั้น</span>
                   </h2>
                   <div className="inline-flex flex-wrap items-center gap-1.5" aria-label="สถานะคู่สายทั้งหมด">
@@ -1566,7 +1597,7 @@ function StandbyStrip({
                   <span>สาย • เฝ้าระวังคู่สายว่าง</span>
                 </>
               ) : (
-                <span>สแตนด์บาย • เฝ้าระวังสายเข้าทั้ง 5 คู่สาย</span>
+                <span>สแตนด์บาย • เฝ้าระวังสายเข้าแบบไม่จำกัดคู่สาย (ขยายอัตโนมัติ)</span>
               )}
               {isGeminiLive && (
                 <span className="cc-chip tone-ai">
@@ -1596,6 +1627,7 @@ function KpiTile({
   value,
   suffix,
   meter,
+  meterMax = 5,
   icon,
   onClick,
 }: {
@@ -1604,21 +1636,27 @@ function KpiTile({
   value: number;
   suffix?: string;
   meter?: number;
+  /** จำนวนขีดของ meter (จำกัดไม่เกิน 10 ขีด กันล้นการ์ดเมื่อมีคู่สายหลายสิบสาย) */
+  meterMax?: number;
   icon: ReactNode;
   onClick?: () => void;
 }) {
+  const segCount = Math.max(1, Math.min(10, Math.round(meterMax)));
   const inner = (
     <>
       <div className="min-w-0 text-left">
         <div className="text-xs leading-none cc-muted">{label}</div>
-        <div className="mt-2 inline-flex items-baseline gap-1 font-mono leading-none tabular-nums">
+        <div className="mt-2 flex flex-wrap items-baseline gap-x-1.5 gap-y-1 font-mono leading-none tabular-nums">
           <span className="text-2xl font-bold cc-ink">{value}</span>
           {suffix && <span className="text-sm cc-dim">{suffix}</span>}
         </div>
         {meter !== undefined && (
-          <div className="cc-meter" aria-hidden="true">
-            {Array.from({ length: 5 }, (_, i) => (
-              <span key={i} className={`cc-meter__seg ${i < meter ? "is-on" : ""}`} />
+          <div className="cc-meter flex-wrap" aria-hidden="true">
+            {Array.from({ length: segCount }, (_, i) => (
+              <span
+                key={i}
+                className={`cc-meter__seg ${i < Math.round((Math.max(0, meter) / Math.max(1, meterMax)) * segCount) ? "is-on" : ""}`}
+              />
             ))}
           </div>
         )}

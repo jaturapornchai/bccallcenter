@@ -38,7 +38,7 @@ DEVICE = "cuda" if HAS_CUDA else "cpu"
 STT_MODEL = os.environ.get("STT_MODEL", "iapp/OpenThai2.0-ASR-Streaming-ONNX")
 STT_MODEL_DIR = os.environ.get("STT_MODEL_DIR", os.path.join(BASE_DIR, "models", "openthai2_asr_fp32"))
 STT_LANGUAGE = os.environ.get("STT_LANGUAGE", "th-mix")
-STT_THREADS = int(os.environ.get("STT_THREADS", "8"))
+STT_THREADS = int(os.environ.get("STT_THREADS", "4"))  # 4 threads/job avoids oversubscription across 10-15+ concurrent calls on 24-core CPU
 STT_VAD_PARAMS = dict(min_silence_duration_ms=400)  # Silero VAD gate used by voiced() before barge-in/turn checks
 # Dual-Mode STT:
 # - Thai calls (GPU): Typhoon Whisper Turbo CT2 (2.3% CER on Thai 8kHz phone calls; never hallucinates Thai as English)
@@ -383,7 +383,7 @@ SERVER_PORT = int(os.environ.get("PORT", "7860"))
 # A second port in the same process: only the SSH tunnel reaches it, and calls on it get the BC brain and nothing
 # else (no desktop, docs, Google, web), set in code. The owner line above stays 127.0.0.1 only.
 PUBLIC_PORT = int(os.environ.get("PUBLIC_PORT", "7861"))
-PUBLIC_CALLS = int(os.environ.get("PUBLIC_CALLS", "3"))  # customers at once: one GPU, DeepSeek cost
+PUBLIC_CALLS = int(os.environ.get("PUBLIC_CALLS", "0"))  # 0 = unlimited concurrent calls (auto-scales to hardware/trunk limit)
 # a customer call hangs up after this. ลุงจืด 2026-11-17 "ขยายเป็น 30 นาที": at 600 his own test call closed mid-talk.
 # ponytail: a call holds one of PUBLIC_CALLS seats for up to this long; the TURN password from /ice lasts 1 hour, so keep it under 3600
 PUBLIC_CALL_SECS = int(os.environ.get("PUBLIC_CALL_SECS", "1800"))

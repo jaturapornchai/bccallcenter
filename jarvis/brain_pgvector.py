@@ -258,7 +258,7 @@ class BrainPgVectorStore:
             if self._http is None:
                 self._http = httpx.Client(
                     timeout=httpx.Timeout(connect=1.5, read=30.0, write=10.0, pool=2.0),
-                    limits=httpx.Limits(max_keepalive_connections=4, max_connections=8),
+                    limits=httpx.Limits(max_keepalive_connections=16, max_connections=64),
                 )
             return self._http
 

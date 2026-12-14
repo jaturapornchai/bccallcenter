@@ -1,6 +1,6 @@
 # ระบบ BC Call Center + J.A.R.V.I.S + CRM (AI 5-Line Inbound SIP Command Center)
 
-ศูนย์บัญชาการรับโทรศัพท์อัตโนมัติ **5 คู่สาย** (Inbound-Only) ที่ผสาน **Node.js SIP/RTP Telephony Engine (`server.mjs` + `werift`) + Next.js 15 Command Center + J.A.R.V.I.S Voice Agent (`./jarvis` / FastRTC) + Local AI Models (STT 3 หู / VAD / Embedding / Vector DB / Local TTS Fallback) + Embedded BC Brain (`bcbrain/vault/` + PostgreSQL 18 `pgvector`) + ระบบ CRM 360° + ระบบตรวจคุณภาพสายอัตโนมัติทุก 5 นาทีแบบประหยัด Token** ไว้ใน Monorepo เดียว
+ศูนย์บัญชาการรับโทรศัพท์อัตโนมัติ **ไม่จำกัดคู่สาย (Auto-Scaling)** (Inbound-Only) ที่ผสาน **Node.js SIP/RTP Telephony Engine (`server.mjs` + `werift`) + Next.js 15 Command Center + J.A.R.V.I.S Voice Agent (`./jarvis` / FastRTC) + Local AI Models (STT 3 หู / VAD / Embedding / Vector DB / Local TTS Fallback) + Embedded BC Brain (`bcbrain/vault/` + PostgreSQL 18 `pgvector`) + ระบบ CRM 360° + ระบบตรวจคุณภาพสายอัตโนมัติทุก 5 นาทีแบบประหยัด Token** ไว้ใน Monorepo เดียว
 
 ![ภาพรวมสถาปัตยกรรมระบบ BC Call Center AI 5 คู่สาย](docs/screenshots/banana-architecture.jpg)
 
@@ -8,7 +8,7 @@
 
 ## Objective (เป้าหมายและความสามารถหลัก)
 
-- **ทำงานอัตโนมัติด้วย AI 100% ไม่ต้องใช้คนรับสาย (Zero-Human & Inbound-Only)**: J.A.R.V.I.S รับสายเข้าพร้อมกันได้สูงสุด **5 คู่สาย** (`AUTO_ANSWER_AI=true`) ผ่าน SIP Trunk (`UDP 5060` / `G.711 PCMU 8kHz`), ให้คำปรึกษาการขายและแนะนำวิธีใช้งานโปรแกรม **BC Ai Account** จนจบในสายด้วยตัวเอง, บันทึกประวัติ CRM 360°, อัดเสียงสองช่อง (Stereo WAV), วิเคราะห์ QA หลังวางสาย และรับฝากเรื่องลงระบบเฉพาะเมื่อลูกค้าเอ่ยปากขอฝากเองหรือใช้ BC Account เวอร์ชันเก่า
+- **ทำงานอัตโนมัติด้วย AI 100% ไม่ต้องใช้คนรับสาย (Zero-Human & Inbound-Only • ไม่จำกัดคู่สาย)**: J.A.R.V.I.S / Gemini Live 4 รับสายเข้าพร้อมกันแบบ **ไม่จำกัดคู่สาย (Auto-Scaling)** (`SIP_MAX_LINES=0`, `PUBLIC_CALLS=0`, `AUTO_ANSWER_AI=true`) ขยายช่อง L6, L7, ... อัตโนมัติเมื่อมีสายเข้าพร้อมกันเกิน 5 ช่องและหดคืนอัตโนมัติเมื่อวางสาย ผ่าน SIP Trunk (`UDP 5060` / `G.711 PCMU 8kHz`), ให้คำปรึกษาการขายและแนะนำวิธีใช้งานโปรแกรม **BC Ai Account** จนจบในสายด้วยตัวเอง, บันทึกประวัติ CRM 360°, อัดเสียงสองช่อง (Stereo WAV), วิเคราะห์ QA หลังวางสาย และรับฝากเรื่องลงระบบเฉพาะเมื่อลูกค้าเอ่ยปากขอฝากเองหรือใช้ BC Account เวอร์ชันเก่า
 - **Dual Voice Engine + True Full-Duplex + Unified Super-Brain (สลับได้สดจากหน้าจอ)**: รองรับทั้งโหมด **Gemini Live 4 Full-Duplex Native Audio (`models/gemini-4-live`)** สตรีมเสียงสองทางต่อเนื่อง (`8 kHz PCMU ↔ 16 kHz / 24 kHz PCM16`) พูดโต้ตอบสวนกันได้ทันที (`START_OF_ACTIVITY_INTERRUPTS` ล้างคิว RTP <20ms) และโหมด **J.A.R.V.I.S (Local 3-Ear STT + Direct DeepSeek API + ElevenLabs/OmniVoice)** โดยทั้งสองโหมดเชื่อม **Unified Super-Brain (`POST /brain/ask`)** ใช้ `QA_CACHE` (คำสอนผู้ดูแล `/teach` `<5ms`) ร่วมกับ `brain_mirror.py` (`PyThaiNLP` 160+ คำบัญชี + `pgvector` Hybrid RRF + Adaptive Pass-2 Auto-Reformulate) และ Fail-Soft สลับกลับคลังในหน่วยความจำ (`Intl.Segmenter("th")` + `pgvector`) หรือสลับกลับ J.A.R.V.I.S อัตโนมัติเมื่อปลายทางขัดข้อง
 - **Dual Role + Intent-First Continuity — พนักงานขาย + Call Center ในตัวเดียว (ไม่เซ้าซี้)**: คุยแบบธรรมชาติเป็นกันเอง จับเจตนาและสถานการณ์จริงของลูกค้าต่อเนื่องหลายเทิร์น (`_is_explicit_topic_switch` + 2-turn intent pin + Local STT typo normalizer `VC/วิซี/บุชี→BC` + `recent_context` ผ่าน `/brain/ask`), ทักทายสั้น 1 ประโยค แต่คำถามเรื่องโปรแกรมอธิบายละเอียดครบแก่น 3–4 ประโยคพร้อมรหัสเมนู 4 หลักให้ฟังแล้วเข้าใจทันที โดย **ไม่เซ้าซี้ถามชื่อซ้ำหรือถามปิดท้ายทุกเทิร์น** ภายใต้กฎเหล็ก **ห้ามเดา ห้ามมั่ว ห้ามแต่งเติมข้อเท็จจริงเอง** ตรวจทานทุกประโยคด้วย `DeepSeekJudge` + `grounding.py`
 - **สนทนา 6 ภาษาอัตโนมัติ (`ไทย / ลาว / อังกฤษ / จีน / ญี่ปุ่น / เกาหลี`)**: จดจำภาษาประจำเบอร์ใน CRM (`preferredLanguage`), หนึ่งสายหนึ่งภาษา, เปลี่ยนภาษาเฉพาะเมื่อถามยืนยันและลูกค้าตอบรับชัดเจน (หรือเมื่อผู้ดูแลกดสลับภาษาบนหน้าจอ)
@@ -30,7 +30,7 @@
 | ส่วนการทำงาน | โมเดล / เอนจินที่ใช้จริง (จากโค้ด) | อุปกรณ์ที่รัน | บทบาทและค่าพารามิเตอร์จริงในระบบ |
 | :--- | :--- | :--- | :--- |
 | **หูที่ 1 — Thai Final STT** | **`typhoon-ai/typhoon-whisper-turbo`** (แปลง CTranslate2 ใน `jarvis/models/typhoon-whisper-turbo-ct2`) | **GPU CUDA** (`int8_float16`) | ถอดเสียงสายภาษาไทยหลัก ความแม่นยำสูง (CER ~2.3% บนสายโทรศัพท์ 8kHz), ใช้ `BC_STT_PROMPT`, `repetition_penalty=1.15`, `no_repeat_ngram_size=3` และ GPU busy semaphore กันคิวซ้อน |
-| **หูที่ 2 & 3 — Streaming Thai/Mix STT** | **`iapp/OpenThai2.0-ASR-Streaming-ONNX`** (`encoder.onnx` + `decoder_joint.onnx` ใน `jarvis/models/openthai2_asr_fp32`) | **CPU** (`onnxruntime`, `8 threads`) | รันขนาน 2 โหมด (`th-TH` prompt `32` และ `th-mix` prompt `63`, `16 kHz`, `N_FFT=512`, `128 mel bins`) สำหรับ **Live Karaoke ทุก `180ms`**, **Word-Verified Barge-in** กันเสียงไอ/รบกวน, และ **2-of-3 Triple-Ear Consensus** ซ่อมคำเพี้ยน |
+| **หูที่ 2 & 3 — Streaming Thai/Mix STT** | **`iapp/OpenThai2.0-ASR-Streaming-ONNX`** (`encoder.onnx` + `decoder_joint.onnx` ใน `jarvis/models/openthai2_asr_fp32`) | **CPU** (`onnxruntime`, `4 threads/job`, `LIVE_STT_POOL=16`, `EAR23_CPU_POOL=16`) | รันขนาน 2 โหมด (`th-TH` prompt `32` และ `th-mix` prompt `63`, `16 kHz`, `N_FFT=512`, `128 mel bins`) สำหรับ **Live Karaoke ทุก `180ms`**, **Word-Verified Barge-in** กันเสียงไอ/รบกวน, และ **2-of-3 Triple-Ear Consensus** ซ่อมคำเพี้ยน รองรับหลายสิบสายพร้อมกันโดยไม่แย่งคอร์ |
 | **หูสายภาษาต่างประเทศ (6 ภาษา)** | **`mobiuslabsgmbh/faster-whisper-large-v3-turbo`** | **CPU** (`int8`, `0 GB VRAM`) | ถอดเสียงภาษาอังกฤษ/จีน/ญี่ปุ่น/เกาหลี/ลาวเป็นอักษรภาษานั้นแท้ๆ โดยไม่แย่ง GPU และใช้ใน `scripts/wav-transcribe.py` สำหรับวิเคราะห์ไฟล์เสียง WAV ย้อนหลัง |
 | **ตรวจจับเสียงพูด & กรองสัญญาณสายโทร** | **`Silero VAD`** (ผ่าน FastRTC) + **`scipy.signal` Telephony DSP** + **ITU-T G.711 μ-law** (`lib/g711.mjs`) | **CPU** | `min_silence_duration_ms=400`, `VAD_MIN_SPEECH_MS=100`, `SIP_PAUSE_SILENCE_S=0.55`, `SIP_INCOMPLETE_PAUSE_S=0.95`, 80Hz High-Pass Filter, Noise Floor Gate (`-38 dBFS` รับสาย / `-27.5 dBFS` พูดแทรก), Backchannel Guard (เสียงขานรับ `"ครับ/ค่ะ"` ไม่ตัดประโยค AI), Bandpass `110–3500 Hz`, Outbound RTP Pacer `20ms`, `AudioCallback` Thread-Safe Barge-in PTS Freeze Guard, Played-Only History Snapshot (จำเฉพาะประโยคที่ลูกค้าได้ยินจริง + carry over คำถามที่ยังไม่ทันตอบ) และ `FAST_CHAT` ข้ามการค้นสมองบนคำเรียกชื่อ/ทักทาย/ขอบคุณ |
 | **Embedding Model (Local Ollama)** | **`bge-m3:latest`** (`http://127.0.0.1:11434/api/embed`, ขนาด ~`1.2 GB`) | **Local Ollama** (`keep_alive=-1`) | แปลงข้อความเป็นเวกเตอร์หลายภาษา **1,024 มิติ** (`~20–60ms` warm, fail-soft timeout `0.95s` ถอยลง BM25 ทันทีเมื่อ GPU ติดคิว) พร้อม Query Embedding LRU Cache และ Pre-warm ตอนสายเข้า |
@@ -70,8 +70,8 @@
 
 ![หน้าแรก ศูนย์รับสาย — โหมดมืด](docs/screenshots/command-center-dark.png)
 
-### 2. แผงรับสาย 5 คู่สาย, KPI 4 ช่อง และบันทึกผล QA เรียลไทม์
-![แผงรับสาย 5 คู่สาย และบันทึก QA](docs/screenshots/command-center-lines.png)
+### 2. แผงรับสายอัตโนมัติไม่จำกัดคู่สาย, KPI 4 ช่อง และบันทึกผล QA เรียลไทม์
+![แผงรับสายอัตโนมัติและบันทึก QA](docs/screenshots/command-center-lines.png)
 
 ### 3. ระบบ CRM 360° & บอร์ดติดตามเคส
 ![หน้าจอระบบ CRM 360° และจัดการเคสลูกค้า](docs/screenshots/crm-workspace.png)
@@ -106,9 +106,9 @@ flowchart LR
 
 | บริการ / โมดูล | เทคโนโลยีหลัก | พอร์ต / โปรโตคอล | หน้าที่ |
 | :--- | :--- | :--- | :--- |
-| **Web Command Center & API** | Next.js 15, React 19, TypeScript 5.8, Tailwind CSS 4, `ws`, `lucide-react` | `HTTP/WS 3000` | หน้าจอ 5 คู่สาย, CRM 360°, สถิติ & ROI, สมอง BC, Auth Cookie, 5-Min Quality Reviewer |
-| **SIP / RTP & WebRTC Bridge** | Node.js `dgram` SIP/SDP + `werift` WebRTC + `lib/g711.mjs` | `UDP 5060` + RTP | รับสายเข้า 5 คู่สาย, แปลง G.711 μ-law 20ms Pacer, อัดเสียง Stereo WAV 8kHz |
-| **J.A.R.V.I.S Voice Agent** | Python, FastRTC, `ctranslate2`, `onnxruntime`, `faster-whisper`, `pythainlp`, `scipy`, `httpx` | `7860` (Owner) / `7861` (Public Line) | สมองเสียง AI, 3 หูฟังเสียง, Barge-in, 6 ภาษา, Grounding Judge, TTS & QA Cache |
+| **Web Command Center & API** | Next.js 15, React 19, TypeScript 5.8, Tailwind CSS 4, `ws`, `lucide-react` | `HTTP/WS 3000` | หน้าจอแผงรับสายไม่จำกัดคู่สาย (Auto-Scale), CRM 360°, สถิติ & ROI, สมอง BC, Auth Cookie, 5-Min Quality Reviewer |
+| **SIP / RTP & WebRTC Bridge** | Node.js `dgram` SIP/SDP + `werift` WebRTC + `lib/g711.mjs` | `UDP 5060` + RTP (`20000–30000`) | รับสายเข้าไม่จำกัดคู่สาย (ขยายอัตโนมัติจาก 5 ช่องสแตนด์บาย), แปลง G.711 μ-law 20ms Pacer, อัดเสียง Stereo WAV 8kHz |
+| **J.A.R.V.I.S Voice Agent** | Python, FastRTC (`PUBLIC_CALLS=0` ไม่จำกัด), `ctranslate2`, `onnxruntime`, `faster-whisper`, `pythainlp`, `scipy`, `httpx` (`max_connections=64`) | `7860` (Owner) / `7861` (Public Line) | สมองเสียง AI, 3 หูฟังเสียง, Barge-in, 6 ภาษา, Grounding Judge, TTS & QA Cache |
 | **Vector Knowledge Base** | PostgreSQL 18 + `pgvector 0.8.6` (`docker-compose.brain.yml`) + `pg` / `pg8000` | `127.0.0.1:5446` | จัดเก็บ 3,332 Chunks (`1024-dim` HNSW + Thai GIN FTS), แยกโซน `user`/`dev` |
 | **Local Embedding Server** | Ollama (`bge-m3:latest`) | `127.0.0.1:11434` | สร้างเวกเตอร์ภาษาไทย/อังกฤษแบบโลคอล (`keep_alive=-1`) |
 | **Optional LiveKit Stack** | LiveKit Server + LiveKit SIP + Asterisk PJSIP (`livekit-voice-ai/`) | ดูใน `livekit-voice-ai/README.md` | ชุดสถาปัตยกรรม Full-Duplex LiveKit SIP ทางเลือก |
@@ -117,7 +117,7 @@ flowchart LR
 
 - `server.mjs` — Next.js Production/Dev Server + Google Auth API (`/api/auth/*`), `/api/analytics`, `/api/cost-guard`, `/api/teach`, `/api/recordings/*`, `/api/brain/*`, `/api/quality/*` + WebSocket (`/ws/sip`) พร้อมบังคับสิทธิ์ผู้ดูแลและปกปิดความลับสำหรับผู้ชม
 - `lib/auth.mjs` — ตรวจสอบ Google ID Token, ตรวจสิทธิ์ `ADMIN_EMAIL` / `ADMIN_EMAILS`, ออก/ตรวจ `HttpOnly` HMAC-SHA256 Session Cookie และปกปิดความลับทุกจุด (`sanitizeStateForViewer`, `sanitizeFreeTextForViewer`)
-- `lib/sip-engine.mjs` + `lib/g711.mjs` + `lib/call-recorder.mjs` — SIP UDP Trunk (5 คู่สาย), Outbound 20ms RTP Pacer, ITU-T G.711 μ-law, อัดเสียง Dual-Channel WAV 8kHz และ Trigger Post-Call QA
+- `lib/sip-engine.mjs` + `lib/g711.mjs` + `lib/call-recorder.mjs` — SIP UDP Trunk (ไม่จำกัดคู่สาย Auto-Scaling), Outbound 20ms RTP Pacer, ITU-T G.711 μ-law, อัดเสียง Dual-Channel WAV 8kHz และ Trigger Post-Call QA
 - `lib/jarvis-bridge.mjs` — WebRTC Bridge (`werift`, PCMU/8000), Fast Barge-in และซิงก์ภาษา (`POST /language`)
 - `lib/gemini-live-bridge.mjs` — Full-Duplex Native Audio Bridge สำหรับ **Gemini Live 4 (`models/gemini-4-live`)**, DSP Resampler `8kHz PCMU ↔ 16kHz/24kHz PCM16`, Server-Side Barge-in (`START_OF_ACTIVITY_INTERRUPTS`), `sessionResumption` และ Tool Dispatch เข้าสมอง BC โซนลูกค้า (`search_bc_brain`, `lookup_menu`, `leave_message`, `set_caller_profile`)
 - `lib/crm-store.mjs` + `lib/call-memory.mjs` + `lib/call-cost.mjs` + `lib/call-shield.mjs` — ฐานข้อมูล CRM โลคอล, ประวัติการคุยรายเบอร์, ตัวคำนวณต้นทุนต่อสายเป็นเงินบาท (`BigInt micro-THB`), และเกราะป้องกันยิงสาย/คนแกล้งระดับ SIP `INVITE` (`data/call-shield.json`)
@@ -140,7 +140,7 @@ flowchart LR
 | ตัวแปร | คำอธิบาย |
 | :--- | :--- |
 | `SIP_HOST` / `SIP_FAILOVER_HOST` / `SIP_PORT` | Hostname/IP และพอร์ตของ SIP Server (ค่าเริ่มต้น `5060`) |
-| `SIP_USER` / `SIP_PASSWORD` / `SIP_MAX_LINES` | ข้อมูลบัญชี SIP Trunk และจำนวนคู่สายสูงสุด (ค่าเริ่มต้น `5`) |
+| `SIP_USER` / `SIP_PASSWORD` / `SIP_MAX_LINES` | ข้อมูลบัญชี SIP Trunk และจำนวนคู่สายสูงสุด (`0` = ไม่จำกัดคู่สาย ขยายอัตโนมัติจาก `SIP_MIN_VISIBLE_LINES=5`) |
 | `PORT` / `JARVIS_URL` / `AUTO_ANSWER_AI` | พอร์ตเว็บ (`3000`), Endpoint J.A.R.V.I.S (`http://127.0.0.1:7861`), เปิด AI รับสายอัตโนมัติ (`true`) |
 | `AI_VOICE_MODE` / `GEMINI_LIVE_API_KEY` / `GEMINI_LIVE_MODEL` / `GEMINI_LIVE_VOICE` | โหมดเสียงเริ่มต้น (`jarvis` หรือ `gemini_live` Full-Duplex), API Key, รุ่นโมเดล (`gemini-4-live`) และเสียงพูด (`Orus`) |
 | `COST_USD_TO_THB` / `COST_ELEVENLABS_USD_1M_CHARS` / `COST_SIP_PER_MIN_THB` | อัตราแลกเปลี่ยนบาท/ดอลลาร์ (`34.00`), ค่า ElevenLabs (`0.00` = แพ็กเกจเหมาจ่าย และสลับไปใช้ **OmniVoice** อัตโนมัติ 30 นาทีเมื่อหมดโควต้า) และค่าเช่าคู่สายเฉลี่ยต่อนาที (`0.00`) |

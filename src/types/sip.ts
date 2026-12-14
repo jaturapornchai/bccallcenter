@@ -341,6 +341,8 @@ export interface ConsoleState {
   geminiBudget?: GeminiBudgetStatus;
   jarvisUrl: string;
   activeAudioLine: number | null;
+  unlimitedLines?: boolean;
+  maxLines?: number;
   lines: SipLine[];
   history: CallHistoryEntry[];
   callers?: CallerRecord[];

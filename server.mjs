@@ -49,7 +49,8 @@ const sip = new SipEngine({
   port: Number(process.env.SIP_PORT || 5060),
   user: process.env.SIP_USER || "",
   password: process.env.SIP_PASSWORD || "",
-  maxLines: Number(process.env.SIP_MAX_LINES || 5),
+  maxLines: Number(process.env.SIP_MAX_LINES || 0), // 0 = unlimited dynamic auto-scaling lines
+  minVisibleLines: Number(process.env.SIP_MIN_VISIBLE_LINES || 5),
   jarvisUrl: process.env.JARVIS_URL || "http://127.0.0.1:7861",
   autoAnswerAi: process.env.AUTO_ANSWER_AI !== "false",
   brainStore,

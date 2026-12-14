@@ -61,6 +61,7 @@ class ElevenLabsTTS:
         self._client = httpx.Client(
             base_url="https://api.elevenlabs.io",
             timeout=httpx.Timeout(connect=5.0, read=timeout, write=10.0, pool=5.0),
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=24, keepalive_expiry=120),
             headers={
                 "xi-api-key": self.api_key,
                 "Content-Type": "application/json",

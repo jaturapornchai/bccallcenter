@@ -645,8 +645,8 @@ def _lang_turn(heard: str, cur_lang: str | None, pending: str | None, stt: tuple
     return ("declined", pending) if declined else ("keep", None)
 
 
-EAR1_GPU_POOL = ThreadPoolExecutor(2)
-EAR23_CPU_POOL = ThreadPoolExecutor(4)
+EAR1_GPU_POOL = ThreadPoolExecutor(max_workers=int(os.environ.get("EAR1_GPU_WORKERS", "4")))
+EAR23_CPU_POOL = ThreadPoolExecutor(max_workers=int(os.environ.get("EAR23_CPU_WORKERS", "16")))
 TRIPLE_EAR_POOL = EAR23_CPU_POOL  # backward-compatible alias
 _EAR1_GPU_SEM = threading.Semaphore(1)  # CTranslate2 runs 1 GPU job at a time: skip queuing if busy to prevent domino timeouts
 LAST_ALT_HEARD: dict[str, list[str]] = {}  # webrtc_id -> distinct alternate transcripts from secondary ears
@@ -911,8 +911,8 @@ def transcribe_final(audio):
 
 
 EARLY = {}  # handler -> (the speech so far, its transcription job), started in the silence before a turn ends
-EARLY_STT = ThreadPoolExecutor(2)  # ponytail: CTranslate2 runs one GPU job at a time anyway
-LIVE_STT_POOL = ThreadPoolExecutor(2)  # dedicated pool for OpenThai live_words so barge-in never queues behind early STT
+EARLY_STT = ThreadPoolExecutor(max_workers=int(os.environ.get("EARLY_STT_WORKERS", "8")))
+LIVE_STT_POOL = ThreadPoolExecutor(max_workers=int(os.environ.get("LIVE_STT_WORKERS", "16")))  # high concurrency OpenThai live_words for barge-in
 
 
 def early_words(data):
@@ -2311,7 +2311,7 @@ def save_session(sid, history):
 
 # one kept-alive connection: a fresh TLS handshake each call cost ~0.16 s before the first word (measured
 # 2026-11-04, 12 s between calls); httpx drops idle ones after 5 s by default, turns come every 10-20 s
-DEEPSEEK = httpx.Client(limits=httpx.Limits(max_connections=16, max_keepalive_connections=8, keepalive_expiry=120))
+DEEPSEEK = httpx.Client(limits=httpx.Limits(max_connections=64, max_keepalive_connections=24, keepalive_expiry=120))
 
 
 # DeepSeek V4 sometimes writes a tool call as its own markup in the text instead of tool_calls (a known leak,
@@ -4765,7 +4765,8 @@ def make_stream(public=False):
     # this PC sits behind NAT: STUN gives it a public address the customer's TURN relay can reach (the browser
     # gets TURN from /ice); calls are capped in number and length
     stun = {"iceServers": [{"urls": f"stun:{C.TURN_HOST}:3478"}]} if C.TURN_HOST else None
-    return Stream(handler, modality="audio", mode="send-receive", concurrency_limit=C.PUBLIC_CALLS,
+    public_limit = C.PUBLIC_CALLS if C.PUBLIC_CALLS > 0 else 10000  # FastRTC maps None -> 1, so use 10000 for unlimited
+    return Stream(handler, modality="audio", mode="send-receive", concurrency_limit=public_limit,
                   time_limit=C.PUBLIC_CALL_SECS, server_rtc_configuration=stun)
 
 
