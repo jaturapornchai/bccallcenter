@@ -115,8 +115,8 @@ CALC_ASK = re.compile(r"คำนวณ|ต้นทุน|ถัวเฉลี
                       r"ยอดรวม|หักกลบ|มัดจำ|งวด|ผ่อน|ปันส่วน|ราคาขาย|เดบิต|เครดิต", re.I)
 FAST_CHAT = re.compile(
     r"^(?:(?:สวัสดี|หวัดดี|ฮัลโหล|ฮัลโห|จาร์วิส|เจาร์วิส|จาวิทย์|จาวิส|ยังอยู่ไหม|อยู่ไหม|ได้ยินไหม|ได้ยินมั้ย|"
-    r"ขอบคุณ(?:มาก)?|โอเค|รับทราบ|เข้าใจ(?:แล้ว)?|ขอคิดดูก่อน|คิดดูก่อน|แค่นี้ก่อน|วางสายก่อน)"
-    r"(?:\s*(?:ครับผม|ครับ|ค่ะ|คะ|นะคะ|นะครับ|นะ|เลย))*[\s.,!?…]*)+$"
+    r"ขอบคุณ(?:มาก)?|โอเค|ได้|รับทราบ|เข้าใจ(?:แล้ว)?|ขอคิดดูก่อน|คิดดูก่อน|แค่นี้ก่อน|วางสายก่อน)"
+    r"(?:\s*(?:ครับผม|ครับ|ค่ะ|คะ|นะคะ|นะครับ|นะ|เลย|ครัด|ครัป|ครัะ|ครัว))*[\s.,!?…]*)+$"
 )
 LATEST_ASK = re.compile(r"ข่าว|ล่าสุด|ทอง|น้ำมัน|หุ้น|ค่าเงิน|อัตราแลกเปลี่ยน|ดอลลาร์|บิตคอยน์|คริปโต|อากาศ|ฝนตก|พยากรณ์|"
                         r"ผลบอล|ฟุตบอล|หวย|สลากกินแบ่ง|ราคา.{0,8}วันนี้|วันนี้.{0,8}ราคา")
@@ -4067,11 +4067,11 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             # prefetched notes instead of calling leave_message (the 2026-11-11 08:30 miss again). A number heard, a
             # promise said and no leave_message this turn: told once to store it.
             # ponytail: words, not meaning; a promise in other words ends the turn unsaved as before
-            prev_asked_cb = bool(history and re.search(r"เบอร์นี้|เบอร์อื่น|โทรกลับเบอร์", history[-1].get("content", "")))
-            confirmed_same_phone = prev_asked_cb and bool(re.search(r"เบอร์นี้|เบอร์เดิม|เบอร์ที่โทร|ใช้เบอร์นี้|เอาเบอร์นี้|ใช่|ครับ|ค่ะ|ได้|โอเค", heard))
+            prev_asked_cb = bool(history and re.search(r"เบอร์นี้|เบอร์อื่น|โทรกลับ(?:ที่)?เบอร์|ติดต่อกลับ(?:ที่)?เบอร์|ฝากไว้ในระบบ", history[-1].get("content", "")))
+            confirmed_same_phone = prev_asked_cb and bool(re.search(r"เบอร์นี้|เบอร์เดิม|เบอร์ที่โทร|ใช้เบอร์นี้|เอาเบอร์นี้|ถูกต้อง|ถูก|ยืนยัน|ตกลง|ใช่|ครับ|ค่ะ|ได้|โอเค", heard))
             caller_phone_digits = spoken_digits((CALL_CALLER_META.get(cid) or {}).get("phone") or "")
             caller_phone_ok = 9 <= len(caller_phone_digits) <= 15
-            bot_claimed_saved = bool(re.search(r"บันทึก(?:เรื่อง)?(?:ฝาก|ไว้ให้แล้ว)|ฝากเรื่อง(?:ไว้)?ให้แล้ว|ส่งเรื่องให้พนักงาน", " ".join(said)))
+            bot_claimed_saved = bool(re.search(r"บันทึก(?:เรื่อง)?(?:ฝาก|ไว้ให้แล้ว)|ฝากเรื่อง(?:ให้|ไว้)?(?:โทรกลับ|ติดต่อกลับ)?(?:เรียบร้อย|ให้แล้ว|แล้ว)|ส่งเรื่องให้(?:พนักงาน|ทีมงาน)|จะมีทีมงานติดต่อกลับ", " ".join(said)))
             caller_asked_cb = bool(re.search(r"ฝากเบอร์|โทรกลับ|ติดต่อกลับ|คุยกับพนักงาน", heard))
             has_callback_phone = (
                 9 <= len(spoken_digits(heard)) <= 15

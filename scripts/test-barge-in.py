@@ -303,6 +303,52 @@ def check_cut_played_snapshot():
     return name, []
 
 
+def check_qa_cache_blocks_callback_pii():
+    """2026-12-14 call 1797239149281-qq0sl: callback confirmation containing caller's spoken phone number
+    must NEVER be stored in QA_CACHE."""
+    name = "qa_cache: rejects callback confirmation & spoken phone PII"
+    import qa_cache
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        qc = qa_cache.QACache(str(Path(td) / "qa.json"))
+        stored_cb = qc.store(
+            "เอ่อตัวซ็อก",
+            ["เดี๋ยวผมสรุปเรื่องให้ฝากไว้ในระบบให้เลยนะครับ แล้วจะให้ติดต่อกลับที่เบอร์ศูนย์ หก ห้า หนึ่ง หนึ่ง เก้า ห้า หก แปด หก ใช่ไหมครับ"],
+            lang="th",
+            phone_mode=True,
+        )
+        stored_digits = qc.store(
+            "ฝากเบอร์ติดต่อด้วยครับ",
+            ["รับทราบครับ เบอร์ศูนย์ แปด หนึ่ง สอง สาม สี่ ห้า หก เจ็ด แปด ครับ"],
+            lang="th",
+            phone_mode=True,
+        )
+        problems = []
+        if stored_cb:
+            problems.append("QA_CACHE stored callback confirmation with phone number!")
+        if stored_digits:
+            problems.append("QA_CACHE stored reply containing spoken phone digits!")
+        return name, problems
+
+
+def check_lead_nudge_catches_correct_confirm():
+    """2026-12-14 call 1797239149281-qq0sl: caller confirmed 'ถูกต้อง' and AI said 'ฝากเรื่องให้โทรกลับเรียบร้อยแล้ว'
+    without calling leave_message; lead_nudge regexes must match."""
+    name = "lead_nudge: matches 'ถูกต้อง' confirm and 'ฝากเรื่องให้โทรกลับเรียบร้อยแล้ว'"
+    src = SOURCE.read_text(encoding="utf-8")
+    m_prev = re.search(r"prev_asked_cb\s*=\s*bool\(history\s+and\s+re\.search\(r\"([^\"]+)\"", src)
+    m_conf = re.search(r"confirmed_same_phone\s*=\s*prev_asked_cb\s+and\s+bool\(re\.search\(r\"([^\"]+)\"", src)
+    m_bot = re.search(r"bot_claimed_saved\s*=\s*bool\(re\.search\(r\"([^\"]+)\"", src)
+    problems = []
+    if not m_prev or not re.search(m_prev.group(1), "แล้วจะให้ติดต่อกลับที่เบอร์ศูนย์ หก ห้า ใช่ไหมครับ"):
+        problems.append("prev_asked_cb missed 'ติดต่อกลับที่เบอร์'")
+    if not m_conf or not re.search(m_conf.group(1), "ถูกต้อง"):
+        problems.append("confirmed_same_phone missed 'ถูกต้อง'")
+    if not m_bot or not re.search(m_bot.group(1), "ได้เลยครับ เดี๋ยวผมฝากเรื่องให้โทรกลับเรียบร้อยแล้วนะครับ"):
+        problems.append("bot_claimed_saved missed 'ฝากเรื่องให้โทรกลับเรียบร้อยแล้ว'")
+    return name, problems
+
+
 LOUD, FAR = -24.0, -40.0  # a caller at the phone; a voice the line or the room keeps far off
 CHECKS = [
     # the caller's first word is one the secretary is saying: no echo on a phone line, so it is the caller
@@ -344,6 +390,8 @@ CHECKS = [
     check_fast_chat_wake_and_thanks,
     check_stock_count_intent_hint,
     check_cut_played_snapshot,
+    check_qa_cache_blocks_callback_pii,
+    check_lead_nudge_catches_correct_confirm,
 ]
 
 

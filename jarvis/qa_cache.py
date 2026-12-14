@@ -28,13 +28,23 @@ _CONTEXT_DEP_RE = re.compile(
     re.I,
 )
 _PERSONAL_REPLY_RE = re.compile(
-    r"(?:ยังไม่รู้ชื่อ|ขอเรียกชื่อ|ยินดีที่ได้รู้จัก|มองไม่เห็นเบอร์|ไม่ค่อยเข้าใจคำถาม|ฝากเรื่องไว้ให้|ขอเบอร์ที่สะดวก|ติดต่อกลับไป|"
-    r"ยังไม่มีข้อมูลยืนยัน|ไม่มีข้อมูลยืนยัน|ไม่พบข้อมูล|abstain|โทรกลับ|ฝ่ายขายโทร|พนักงานโทร|เจ้าหน้าที่ติดต่อกลับ|"
-    r"ดูดวง|สำหรับร้านอาหารใหม่|เข้าใจแล้วครับคุณ|ยินดีครับคุณ|ลุงจืด|คุณ[ก-๙]{2,}|"
+    r"(?:ยังไม่รู้ชื่อ|ขอเรียกชื่อ|ยินดีที่ได้รู้จัก|มองไม่เห็นเบอร์|ไม่ค่อยเข้าใจคำถาม|ฝากเรื่อง|ฝากไว้ในระบบ|ขอเบอร์ที่สะดวก|ติดต่อกลับ|"
+    r"ยังไม่มีข้อมูลยืนยัน|ไม่มีข้อมูลยืนยัน|ไม่พบข้อมูล|abstain|โทรกลับ|ฝ่ายขายโทร|พนักงานโทร|เจ้าหน้าที่ติดต่อกลับ|ทีมงานติดต่อ|"
+    r"ที่เบอร์|เบอร์ศูนย์|ดูดวง|สำหรับร้านอาหารใหม่|เข้าใจแล้วครับคุณ|ยินดีครับคุณ|ลุงจืด|คุณ[ก-๙]{2,}|"
     r"uncle\s+\w+|not quite sure|not sure what|don't have any info|you're (?:very )?welcome|speak up a bit louder|sorry,)",
     re.I,
 )
+_SPOKEN_PHONE_RE = re.compile(
+    r"(?:ศูนย์|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|\d)(?:[\s\-]*(?:ศูนย์|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|\d)){7,}"
+)
 _PERSONAL_NUM_RE = re.compile(r"\d{4,}")
+
+
+def _is_personal_or_callback_reply(text: str) -> bool:
+    s = (text or "").strip()
+    if not s:
+        return False
+    return bool(_PERSONAL_REPLY_RE.search(s) or _SPOKEN_PHONE_RE.search(s))
 _VAGUE_FOLLOWUP_CACHE_RE = re.compile(
     r"^(?:ช่วย|ลอง)?(?:เล่าภาพรวม|เล่าให้ฟัง|เล่ามา|เล่าต่อ|อธิบายเพิ่ม|บอกมา|ขอรายละเอียด|รายละเอียดเพิ่ม|ขยายความ|ต่อได้เลย)"
     r"|(?:^(?:ตัวไหนดี|อันไหนดี|มีอะไรบ้าง|อยากรู้เรื่องไหน)(?:ครับ|ค่ะ|คะ|นะ|หน่อย|บ้าง)*[\s.!?…]*$)"
@@ -98,7 +108,11 @@ class QACache:
                         continue
                     if v.get("taught"):
                         pruned[k] = v
-                    elif now - float(v.get("saved_at", 0)) < self.ttl_s and is_cacheable_question(v.get("question", "")):
+                    elif (
+                        now - float(v.get("saved_at", 0)) < self.ttl_s
+                        and is_cacheable_question(v.get("question", ""))
+                        and not _is_personal_or_callback_reply(" ".join(str(x) for x in (v.get("sentences") or [])))
+                    ):
                         pruned[k] = v
                 self._entries = pruned
                 if len(pruned) < len(data):
@@ -264,7 +278,7 @@ class QACache:
         if not clean_sents:
             return False
         joined = " ".join(clean_sents)
-        if _PERSONAL_REPLY_RE.search(joined):
+        if _is_personal_or_callback_reply(joined):
             return False
         cname = (caller_name or "").strip()
         if cname and len(cname) >= 2 and cname in joined:
