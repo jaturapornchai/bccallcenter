@@ -254,6 +254,55 @@ def check_fast_chat_wake_and_thanks():
     return name, problems
 
 
+def check_stock_count_intent_hint():
+    """2026-12-14 call 1797236538733-vkg58: 'วิธีนับสต็อกครับ' missed howto-stock-count (2043/2044/2046)
+    and returned menu 2050 stock-recalc instead, causing a 39s double-round repetition."""
+    name = "intent_hint: 'วิธีนับสต็อกครับ' maps to stock-count menus 2043/2044/2046"
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    wanted = {"_PHONE_INTENT_HINTS", "_normalize_bc_stt_typos", "_expand_phone_intent_queries"}
+    picked = [n for n in tree.body if defined_names(n) & wanted]
+    ns = {"re": re}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=picked, type_ignores=[])), str(SOURCE), "exec"), ns)
+    expand = ns["_expand_phone_intent_queries"]
+    problems = []
+    for q in ("วิธีนับสต็อกครับ", "เรื่องนับสต๊อกวิธีนักสต็อกวุฒิการนัดสตอ๊อกครับผม"):
+        hints = " ".join(expand(q))
+        if not ("2043" in hints and "2044" in hints and "2046" in hints):
+            problems.append(f"{q!r} -> {hints!r} (missing 2043/2044/2046)")
+    return name, problems
+
+
+def check_cut_played_snapshot():
+    """2026-12-14 call 1797236538733-vkg58: when barge-in stops a 5-sentence queue after only 1 sentence played,
+    only actually-played phrases must be recorded into CALL_CUT_PLAYED so history never pretends unplayed sentences were heard."""
+    name = "continuity: cut_off snapshots only actually-played phrases"
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    owner = next((n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == CLASS_NAME), None)
+    rec_fn = next((n for n in owner.body if isinstance(n, ast.FunctionDef) and n.name == "_record_cut_played"), None)
+    if rec_fn is None:
+        return name, ["_record_cut_played not found on BargeInReplyOnPause"]
+    cls = ast.ClassDef(name="H", bases=[], keywords=[], body=[rec_fn], decorator_list=[], type_params=[])
+    cut_played = {}
+    ns = {"time": time, "CALL_CUT_PLAYED": cut_played, "call_id": lambda: "sip-test-1"}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), str(SOURCE), "exec"), ns)
+    h = ns["H"]()
+    now = time.monotonic()
+    h.playing = (
+        (now - 3.0, now - 2.0, "แป๊บนะครับ", True),           # wait filler (excluded)
+        (now - 1.5, now + 2.0, "ประโยคหนึ่ง", False),          # playing now (included)
+        (now + 2.0, now + 8.0, "ประโยคสองยังไม่เล่น", False),  # queued future (excluded)
+        (now + 8.0, now + 14.0, "ประโยคสามยังไม่เล่น", False), # queued future (excluded)
+    )
+    h._record_cut_played()
+    entry = cut_played.get("sip-test-1")
+    if not entry:
+        return name, ["CALL_CUT_PLAYED missing sip-test-1"]
+    _, played = entry
+    if played != {"ประโยคหนึ่ง"}:
+        return name, [f"got played={played!r}, want {{'ประโยคหนึ่ง'}}"]
+    return name, []
+
+
 LOUD, FAR = -24.0, -40.0  # a caller at the phone; a voice the line or the room keeps far off
 CHECKS = [
     # the caller's first word is one the secretary is saying: no echo on a phone line, so it is the caller
@@ -286,8 +335,15 @@ CHECKS = [
     # 2026-11-23 17:00:00: the caller's "ใช่" to "...ใช่ไหมครับ" was dropped as the secretary's own voice
     lambda: check_turn("phone: a yes made of the question's word is a turn", True, ASKING, "ใช่", False),
     lambda: check_turn("browser: its own words back are still echo", False, ASKING, "ใช่ไหมครับ", True),
+    # 2026-12-14 call 1797236538733-vkg58 continuity fixes
+    lambda: check_live("phone: -30 dBFS side chatter does not cut in", True, TELLING,
+                       [("จากชื่อในเมือง", 0.8, -30.0)], False, want_log="too quiet to cut in"),
+    lambda: check_live("phone: bare 'ครับ' backchannel while AI speaks does not cut in", True, TELLING,
+                       [("ครับ", 0.5, LOUD)], False),
     check_audio_callback_no_barge_freeze,
     check_fast_chat_wake_and_thanks,
+    check_stock_count_intent_hint,
+    check_cut_played_snapshot,
 ]
 
 

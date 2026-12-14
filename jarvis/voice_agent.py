@@ -242,6 +242,7 @@ CALL_CALLER_META: dict[str, dict] = {}  # webrtc_id -> {"phone", "name", "compan
 LAST_WAIT_AT: dict[str, float] = {}  # webrtc_id -> monotonic ts of last wait filler (avoid repetitive cues)
 PENDING_LANG_CONFIRM: dict[str, str] = {}  # webrtc_id -> detected other language awaiting caller confirmation
 CALL_GREET_SENT_AT: dict[str, float] = {}  # webrtc_id -> monotonic ts when greeting/intro started (detect early barge-in)
+CALL_CUT_PLAYED: dict[str, tuple[float, set[str]]] = {}  # webrtc_id -> (ts, actually-played phrases) snapshotted at barge-in cut_off()
 
 CALLER_PROFILES_PATH = os.path.join(C.SESSIONS_DIR, "caller_profiles.json")
 CALLER_PROFILES_LOCK = threading.Lock()
@@ -2863,6 +2864,7 @@ _PHONE_INTENT_HINTS = (
     (re.compile(r"(?:หลัง(?:จาก(?:ที่)?)?(?:ได้)?(?:ตกลง)?(?:รับ|ซื้อ|ใช้|สมัคร)โปรแกรม|เริ่ม(?:ต้น)?ใช้งาน|เตรียม(?:ตัว|ข้อมูล).*(?:บริษัท|ร้าน|โปรแกรม)|วันแรก)"), "วันแรกที่เริ่มใช้ BC Ai Account เช็กลิสต์ตั้งค่า เตรียมข้อมูล"),
     (re.compile(r"(?:ฟรี(?:ศูนย์|0)?บาท.*(?:ได้เงิน|กำไร|รายได้|ยังไง|ทำไม|ค่าใช้จ่าย)|Starter.*(?:ฟรี|จำกัด|ต่าง))", re.I), "ราคาซื้อขาด BC Ai Account 3 รุ่น มีรุ่นฟรีไหม Starter เงื่อนไข"),
     (re.compile(r"(?:ส่วนลดรับ|ปัดเศษ|เศษสตางค์|ช่องส่วนลด.*จ่าย|จ่าย(?:ชำระ)?เจ้าหนี้.*ส่วนลด|ค้างไม่ตรงบิล)"), "จ่ายชำระหนี้ เจ้าหนี้ ส่วนลดรับ ปัดเศษ ยอดค้างไม่ตรงบิล วิธีบันทึก"),
+    (re.compile(r"(?:(?:วิธี|การ)?(?:ตรวจ)?นั[บกคด]สต(?:็อก|๊อก|อก|็อค|อค|อ๊อก)|ตรวจนับสินค้า|ใบตรวจนับ|ขอตรวจนับ|ปรับปรุงสต(?:็อก|๊อก|อก|็อค|อค)อัตโนมัติ)", re.I), "การตรวจนับสต๊อก ขอตรวจนับสินค้า ตรวจนับสินค้า ปรับปรุงสต็อกอัตโนมัติ เมนู 2043 2044 2046"),
     (re.compile(r"(?:สต(?:็อก|๊อก|อก|็อค|อค).*(?:ผิด|ไม่ตรง|เพี้ยน|ติดลบ)|ต้นทุน.*(?:ผิด|ไม่ตรง|เพี้ยน))"), "สต็อกไม่ตรง ต้นทุนผิด คำนวณยอดคงเหลือใหม่ เช็กสต็อก"),
     (re.compile(r"(?:แจ้งเตือน|เตือน).*(?:ถึงกำหนด|ครบกำหนด|ถึกดีล|ถึงดีล|ถึงดิว|เก็บเงิน|จ่ายเงิน|ลูกหนี้|เจ้าหนี้)|(?:ถึกดีล|ถึงดีล|ถึงดิว).*(?:เก็บเงิน|จ่ายเงิน)"), "ศูนย์แจ้งเตือนยามเช้า 1001 ลูกหนี้เกินกำหนดชำระ เจ้าหนี้ครบกำหนด อายุหนี้"),
     (re.compile(r"(?:(?:มี|หลาย|อีก)\s*สาขา|แยกสาขา).*(?:คลาวด์|คราว|คาว|cloud|นิติ|ยอดขาย|บิล|ออกบิน)|(?:คลาวด์|คราวก|บนคราว|เรื่องคราว|on.?cloud).*(?:สาขา|นิติ)", re.I), "ตั้งค่าสาขา 1007 แยกยอดขาย กำไรขาดทุนแยกสาขา 9063 Private Cloud หลายนิติบุคคล"),
@@ -4129,14 +4131,27 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
     except GeneratorExit:
         interrupted = True
         raise
-    finally:  # also runs after barge-in; history may hold a chunk that was queued but cut before playback
+    finally:  # also runs after barge-in; history only records phrases that actually started playing
         stop.set()
-        if interrupted and heard and not hello and not said and not turn.get("voiced") and not turn.get("kept"):
+        cut_info = CALL_CUT_PLAYED.pop(cid or call_id(), None) if interrupted else None
+        played_said = list(said)
+        was_cut_short = False
+        if interrupted and cut_info is not None and (time.monotonic() - cut_info[0]) <= 10.0 and said:
+            played_set = cut_info[1]
+            played_said = [s for s in said if s in played_set]
+            was_cut_short = len(played_said) < len(said)
+        if interrupted and heard and not hello and not played_said and not turn.get("kept"):
             carry_cid = cid or call_id()
             PENDING[carry_cid]["carry"] = (time.monotonic(), heard)
-        elif answered:
+        elif answered and (played_said or turn.get("silent") or turn.get("kept")):
             details = "\n".join(turn.get("kept", []))  # only lines that passed both checks, never the CUT_SHOW note; an unchecked rest is no memory
-            answer = C.SILENT_MARK if turn.get("silent") else " ".join(said) + (f"\n{C.SCREEN_MARK}\n{details[:800]}" if details else "")
+            if turn.get("silent"):
+                answer = C.SILENT_MARK
+            else:
+                spoken_part = " ".join(played_said)
+                if was_cut_short:
+                    spoken_part = f"{spoken_part} [ผู้โทรพูดแทรกก่อนพูดจบ]"
+                answer = spoken_part + (f"\n{C.SCREEN_MARK}\n{details[:800]}" if details else "")
             history.extend([{"role": "user", "content": asked}, {"role": "assistant", "content": answer}])
             del history[: -2 * C.HISTORY_TURNS]
             save_session(sid, history)
@@ -4538,10 +4553,25 @@ class BargeInReplyOnPause(ReplyOnPause):
     cut = False  # cut_off() stopped the answer for the speech now being heard; process_audio's turn check clears it
     _checked_stream_len = 0
     _checked_state_id = 0
+    _cid = ""
+
+    def _record_cut_played(self):
+        """Snapshot only phrases that had actually started playing before barge-in cleared the queue."""
+        cid = call_id() or getattr(self, "_cid", "")
+        if not cid:
+            return
+        now_m = time.monotonic()
+        played = {txt for s, e, txt, is_f in self.playing if not is_f and s <= now_m + 0.15}
+        if len(CALL_CUT_PLAYED) > 128:
+            for k, (ts, _) in list(CALL_CUT_PLAYED.items()):
+                if now_m - ts > 600:
+                    CALL_CUT_PLAYED.pop(k, None)
+        CALL_CUT_PLAYED[cid] = (now_m, played)
 
     def cut_off(self, reason: str = "the caller started talking"):
         """Stop the active answer and flush outbound RTP audio only after foreground speech is confirmed."""
         log.info("%s: the answer stops (phone line)", reason)
+        self._record_cut_played()
         self._close_generator()
         self.generator, self.cut = None, True
         self.event.clear()
@@ -4622,11 +4652,14 @@ class BargeInReplyOnPause(ReplyOnPause):
         if running is not None and self.generator is None and out is not None:  # closed while it made this phrase
             return None
         if isinstance(out, tuple) and len(out) == 2 and isinstance(out[1], AdditionalOutputs) and isinstance(out[0], tuple):
+            cur_cid = call_id()
+            if cur_cid:
+                self._cid = cur_cid
             card = out[1].args[0]
             if isinstance(card, dict) and card.get("kind") == "bot":  # every spoken phrase carries its text
                 start = max(time.monotonic(), self.playing[-1][1] if self.playing else 0)
                 dur = out[0][1].shape[-1] / out[0][0]
-                self.playing = (*self.playing[-5:], (start, start + dur, card["text"], bool(card.get("filler"))))
+                self.playing = (*self.playing[-11:], (start, start + dur, card["text"], bool(card.get("filler"))))
         elif isinstance(out, tuple) and len(out) == 2 and isinstance(out[0], int) and isinstance(out[1], np.ndarray):
             # Continuation chunk of a streaming TTS phrase: extend the latest playing window end time
             if self.playing:
@@ -4667,7 +4700,10 @@ class BargeInReplyOnPause(ReplyOnPause):
         "เอ่อ", "อ่า", "อ้า", "คือ", "นะ", "นะครับ", "นะคะ", "เสียงดนตรี",
         "แฮ่ม", "อะแฮ่ม", "แค่ก", "ฮัดเช้ย", "อึ้ม", "หืมม", "โอ๊ย", "อุ๊ย", "ฮึ", "หึ",
     }
-    BACKCHANNELS = {"อืม", "อือ", "ฮึ", "หึ", "อ่ะ", "อะ", "อ๋อ", "อ้อ"}
+    BACKCHANNELS = {
+        "อืม", "อือ", "ฮึ", "หึ", "อ่ะ", "อะ", "อ๋อ", "อ้อ",
+        "ครับ", "ค่ะ", "คะ", "ครับผม", "ครับพี่", "โอเค", "เข้าใจแล้ว", "ใช่ครับ", "ใช่ค่ะ",
+    }
 
     def just_filler(self, state):
         early = EARLY.get(id(self))  # started 0.25 s into the silence: usually done; none = not checked
@@ -4682,7 +4718,7 @@ class BargeInReplyOnPause(ReplyOnPause):
     # ลุงจืด 2026-11-17 "mic ไวเกินไป": any sound the VAD took for speech cut the answer off, also one with no words
     # in it (reply() then said nothing). Log 2026-11-14..17: 336 of 937 caller turns came within 2 s of a phrase of
     # its own. ponytail: fixed list; a real cut-in under BARGE_MIN_SPEECH_S that is not in it is lost
-    CUT_INS = {"หยุด", "หยุดก่อน", "พอ", "พอแล้ว", "เดี๋ยว", "เดี๋ยวก่อน", "ครับ", "ค่ะ", "ใช่", "ไม่", "ไม่ใช่", "ได้", "หืม"}
+    CUT_INS = {"หยุด", "หยุดก่อน", "พอ", "พอแล้ว", "เดี๋ยว", "เดี๋ยวก่อน", "ใช่", "ไม่", "ไม่ใช่", "ได้", "หืม"}
 
     # ลุงจืด 2026-11-23: a phone caller also cuts in with these (no speaker echo on a phone line to say them back)
     SIP_CUT_INS = CUT_INS | {"แป๊บ", "ขอถาม", "สอบถาม", "ราคา", "เท่าไหร่", "ช่วย", "ฟัง", "เอาใหม่"}

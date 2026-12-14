@@ -348,7 +348,7 @@ class BrainPgVectorStore:
             log.warning("BC Brain embed failed (%s)", type(e).__name__)
             return None
 
-    def embed_query(self, query: str, timeout_s: float = 3.0) -> tuple[list[float] | None, float]:
+    def embed_query(self, query: str, timeout_s: float = 1.0) -> tuple[list[float] | None, float]:
         t0 = time.perf_counter()
         key = " ".join((query or "").strip().lower().split())
         if not key:
@@ -621,7 +621,7 @@ class BrainPgVectorStore:
         tokens: list[str],
         audience: str = "user",
         limit: int = 8,
-        timeout_s: float = 3.0,
+        timeout_s: float = 1.0,
         embed_text: str | None = None,
     ) -> dict[str, Any]:
         """Single-SQL Hybrid RRF combining pgvector HNSW cosine + Thai-segmented GIN tsvector."""

@@ -1568,7 +1568,7 @@ class BrainVaultMirror:
                 tokens=expanded_tokens,
                 audience=aud,
                 limit=max(12, int(limit) + 4),
-                timeout_s=3.0,
+                timeout_s=0.95,
                 embed_text=f"{q} {' '.join(primary_tokens[:6])}".strip(),
             )
             if pg_res.get("ok"):
@@ -2071,7 +2071,7 @@ class BrainVaultMirror:
         # Hybrid pgvector boost in search_nearby so semantically accurate notes beat weak accidental lexical matches
         pg = self._get_pg()
         if pg is not None:
-            pg_res = pg.hybrid_search(q, tokens=tokens, audience=aud, limit=8, timeout_s=2.5)
+            pg_res = pg.hybrid_search(q, tokens=tokens, audience=aud, limit=8, timeout_s=0.95)
             if pg_res.get("ok"):
                 for rank_i, ch in enumerate(pg_res.get("hits") or []):
                     slug = ch["slug"]
