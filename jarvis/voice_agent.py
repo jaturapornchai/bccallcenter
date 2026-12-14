@@ -113,8 +113,11 @@ SUM_ASK = re.compile(rf"{_TH_NUM_TOK}\s*(?:บวก|ลบ|คูณ|หาร)
 # menu workflow, SQL) skip forced round-0 calc (~1.2 s faster) and pick tree/flow/case/SQL examples instead of fake sums
 CALC_ASK = re.compile(r"คำนวณ|ต้นทุน|ถัวเฉลี่ย|เฉลี่ย|ไฟโฟ|fifo|(?<!ใบกำกับ)ภาษี|vat|หัก\s*ณ|ส่วนลด|ดอกเบี้ย|ค่าเสื่อม|กำไร|ขาดทุน|"
                       r"ยอดรวม|หักกลบ|มัดจำ|งวด|ผ่อน|ปันส่วน|ราคาขาย|เดบิต|เครดิต", re.I)
-FAST_CHAT = re.compile(r"^(?:สวัสดี|หวัดดี|ฮัลโหล|ขอบคุณ(?:มาก)?|โอเค(?:ขอบคุณ(?:มาก)?)?|รับทราบ|เข้าใจแล้ว|ขอคิดดูก่อน|คิดดูก่อน|แค่นี้ก่อน|วางสายก่อน)"
-                       r"(?:\s*(?:ครับผม|ครับ|ค่ะ|คะ|นะคะ|นะครับ|นะ))*[\s.!?…]*$")
+FAST_CHAT = re.compile(
+    r"^(?:(?:สวัสดี|หวัดดี|ฮัลโหล|ฮัลโห|จาร์วิส|เจาร์วิส|จาวิทย์|จาวิส|ยังอยู่ไหม|อยู่ไหม|ได้ยินไหม|ได้ยินมั้ย|"
+    r"ขอบคุณ(?:มาก)?|โอเค|รับทราบ|เข้าใจ(?:แล้ว)?|ขอคิดดูก่อน|คิดดูก่อน|แค่นี้ก่อน|วางสายก่อน)"
+    r"(?:\s*(?:ครับผม|ครับ|ค่ะ|คะ|นะคะ|นะครับ|นะ|เลย))*[\s.,!?…]*)+$"
+)
 LATEST_ASK = re.compile(r"ข่าว|ล่าสุด|ทอง|น้ำมัน|หุ้น|ค่าเงิน|อัตราแลกเปลี่ยน|ดอลลาร์|บิตคอยน์|คริปโต|อากาศ|ฝนตก|พยากรณ์|"
                         r"ผลบอล|ฟุตบอล|หวย|สลากกินแบ่ง|ราคา.{0,8}วันนี้|วันนี้.{0,8}ราคา")
 CONFIRM = re.compile(r"ยืนยัน|กดเลย|ทำเลย|เปิดเลย|ตกลง|ได้เลย|โอเค|ใช่")  # the caller's yes to a held computer action
@@ -3079,7 +3082,8 @@ def _is_non_search_phone_turn(
     # Pure short acknowledgement / hesitation filler with no product question (e.g. "ครับ", "ครับ อ่าง", "อืม ครับ")
     if not _REAL_Q_OR_PRODUCT_RE.search(s):
         bare_ack = re.sub(
-            r"(?:สวัสดี|หวัดดี|ฮัลโหล|ขอบคุณ(?:มาก)?|ครับผม|นะครับ|นะคะ|ครับ|ค่ะ|คะ|คับ|ครั[พปฐ]|อืม|อ๋อ|อ้อ|เอ่อ|อ่า|อ่าง|โอเค|ใช่|ได้|ค่ะ|นะ|จ้า|จ๊ะ)",
+            r"(?:สวัสดี|หวัดดี|ฮัลโหล|ฮัลโห|จาร์วิส|เจาร์วิส|จาวิทย์|จาวิส|ดาวิส(?:ต์)?|ยังอยู่ไหม|อยู่ไหม|ได้ยินไหม|ได้ยินมั้ย|"
+            r"ขอบคุณ(?:มาก)?|เข้าใจ(?:แล้ว)?|รับทราบ|ครับผม|นะครับ|นะคะ|ครับ|ค่ะ|คะ|คับ|ครั[พปฐ]|อืม|อ๋อ|อ้อ|เอ่อ|อ่า|อ่าง|โอเค|ใช่|ได้|นะ|จ้า|จ๊ะ|เลย)",
             " ",
             s,
         )
@@ -4747,6 +4751,123 @@ _orig_aioice_host_addrs = aioice.ice.get_host_addresses
 aioice.ice.get_host_addresses = lambda use_ipv4=True, use_ipv6=True: _filter_bindable_ice_addresses(
     _orig_aioice_host_addrs(use_ipv4=use_ipv4, use_ipv6=use_ipv6)
 )
+
+
+def _patch_fastrtc_audio_callback():
+    """Fix FastRTC AudioCallback barge-in freeze (2026-12-14 call 1797236538733-vkg58, 24s dead air).
+
+    Root causes in upstream fastrtc.tracks.AudioCallback:
+    1) clear_queue() mutates asyncio.Queue from worker threads (LIVE_STT_POOL) and resets _start AFTER draining.
+    2) recv() sleeps unboundedly (`await asyncio.sleep(self._start + data_time - time.time())`), so any PTS jump
+       left over after draining 15-25s of queued frames freezes outbound RTP audio for 20+ seconds while new replies
+       pile up unheard.
+    """
+    from fastrtc.tracks import AudioCallback, CloseStream, MediaStreamError, current_channel, create_message
+
+    if getattr(AudioCallback, "_bc_freeze_guard", False):
+        return
+
+    def _safe_clear_queue(self):
+        self._clear_gen = getattr(self, "_clear_gen", 0) + 1
+        self._start = None
+        self.last_timestamp = 0.0
+
+        def _drain():
+            self._start = None
+            self.last_timestamp = 0.0
+            while not self.queue.empty():
+                try:
+                    self.queue.get_nowait()
+                except Exception:
+                    break
+            ev = getattr(self, "_wake_event", None)
+            if ev is not None:
+                ev.set()
+
+        loop = getattr(self, "_loop", None)
+        if loop is not None and loop.is_running():
+            try:
+                cur = asyncio.get_running_loop()
+            except RuntimeError:
+                cur = None
+            if cur is loop:
+                _drain()
+            else:
+                try:
+                    loop.call_soon_threadsafe(_drain)
+                except RuntimeError:
+                    _drain()
+        else:
+            _drain()
+
+    async def _safe_recv(self):
+        try:
+            loop = asyncio.get_running_loop()
+            self._loop = loop
+            ev = getattr(self, "_wake_event", None)
+            if ev is None:
+                ev = asyncio.Event()
+                self._wake_event = ev
+
+            while True:
+                if self.readyState != "live":
+                    raise MediaStreamError
+                if not self.event_handler.channel_set.is_set():
+                    await self.event_handler.channel_set.wait()
+                if current_channel.get() != self.event_handler.channel:
+                    current_channel.set(self.event_handler.channel)
+                await self.start()
+
+                gen = getattr(self, "_clear_gen", 0)
+                frame = await self.queue.get()
+                if isinstance(frame, CloseStream):
+                    self.channel.send(create_message("end_stream", frame.msg))
+                    self.stop()
+                    return
+                if getattr(self, "_clear_gen", 0) != gen:
+                    self._start = None
+                    continue
+
+                data_time = frame.time if frame.time is not None else 0.0
+                frame_dur = self.event_handler.output_frame_size / max(self.event_handler.output_sample_rate, 1)
+                now = time.time()
+                if now - self.last_timestamp > 10 * frame_dur:
+                    self._start = None
+
+                max_wait = max(0.25, 4.0 * frame_dur)
+                if self._start is None:
+                    self._start = now - data_time
+                else:
+                    wait = self._start + data_time - now
+                    if wait > max_wait:
+                        log.warning("AudioCallback PTS jump %.2fs > %.2fs after barge-in; re-anchoring clock", wait, max_wait)
+                        self._start = now - data_time
+                    elif wait > 0:
+                        ev.clear()
+                        try:
+                            await asyncio.wait_for(ev.wait(), timeout=wait)
+                            # Woken early by clear_queue() -> discard stale frame and wait for next fresh turn
+                            self._start = None
+                            continue
+                        except asyncio.TimeoutError:
+                            pass
+
+                if getattr(self, "_clear_gen", 0) != gen:
+                    self._start = None
+                    continue
+                self.last_timestamp = time.time()
+                return frame
+        except MediaStreamError:
+            raise
+        except Exception as e:
+            log.debug("AudioCallback recv error: %s", e)
+
+    AudioCallback.clear_queue = _safe_clear_queue
+    AudioCallback.recv = _safe_recv
+    AudioCallback._bc_freeze_guard = True
+
+
+_patch_fastrtc_audio_callback()
 
 
 def ice_servers():

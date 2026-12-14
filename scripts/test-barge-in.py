@@ -7,10 +7,12 @@ importing that module loads the speech models; the ears, the clock of the phrase
 Usage: python scripts/test-barge-in.py [path/to/voice_agent.py]   -> exit 0 when every case passes
 """
 import ast
+import asyncio
 import json
 import logging
 import re
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -152,6 +154,106 @@ def check_turn(name, phone, bot_phrase, heard, want):
     return name, [] if got == want else [f"echo={got}, want {want}"]
 
 
+def check_audio_callback_no_barge_freeze():
+    """2026-12-14 call 1797236538733-vkg58: barge-in draining 20s of queued audio caused AudioCallback.recv()
+    to sleep ~20s on a future PTS instead of playing the next turn immediately."""
+    name = "audio_callback: 20s PTS jump after barge-in never freezes recv()"
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    patch_fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_patch_fastrtc_audio_callback"), None)
+    if patch_fn is None:
+        return name, ["_patch_fastrtc_audio_callback not found in voice_agent.py"]
+
+    import fastrtc.tracks as ft
+    ns = {"asyncio": asyncio, "time": time, "log": logging.getLogger("test-ac")}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[patch_fn], type_ignores=[])), str(SOURCE), "exec"), ns)
+    ns["_patch_fastrtc_audio_callback"]()
+
+    class _DummyHandler:
+        output_sample_rate = 24000
+        output_frame_size = 480  # 20ms
+        channel_set = asyncio.Event()
+        channel = object()
+
+    class _DummyFrame:
+        def __init__(self, t):
+            self.time = t
+
+    async def _run():
+        handler = _DummyHandler()
+        handler.channel_set.set()
+        cb = ft.AudioCallback(None, handler, None, handler.channel)
+        cb.has_started = True
+        cb.start = lambda: asyncio.sleep(0)
+
+        # Frame 1 at pts=30.0s establishes self._start = now - 30.0
+        await cb.queue.put(_DummyFrame(30.0))
+        f1 = await asyncio.wait_for(cb.recv(), timeout=0.5)
+        if f1.time != 30.0:
+            return [f"unexpected first frame time {f1.time}"]
+
+        # Simulate barge-in draining 20s of frames from a worker thread while next frame arrives at pts=50.0s
+        for k in range(1, 200):
+            await cb.queue.put(_DummyFrame(30.0 + k * 0.02))
+        t = threading.Thread(target=cb.clear_queue)
+        t.start()
+        t.join()
+        await asyncio.sleep(0.01)  # allow call_soon_threadsafe drain to run
+        if not cb.queue.empty():
+            return [f"queue not drained after cross-thread clear_queue: size={cb.queue.qsize()}"]
+
+        # Even if _start were somehow still anchored to 30.0 (worst-case race), pts=50.0 must NOT sleep 20s
+        cb._start = time.time() - 30.0
+        cb.last_timestamp = time.time()
+        await cb.queue.put(_DummyFrame(50.0))
+        t0 = time.perf_counter()
+        try:
+            f2 = await asyncio.wait_for(cb.recv(), timeout=0.5)
+        except asyncio.TimeoutError:
+            return ["recv() froze >0.5s on +20s PTS jump after barge-in!"]
+        elapsed = time.perf_counter() - t0
+        if f2.time != 50.0 or elapsed > 0.3:
+            return [f"bad frame/elapsed after jump: time={f2.time}, elapsed={elapsed:.3f}s"]
+
+        # Simulate clear_queue() waking recv() early while pacing a 200ms frame -> stale frame discarded, fresh frame delivered
+        await cb.queue.put(_DummyFrame(50.20))
+        recv_task = asyncio.create_task(cb.recv())
+        await asyncio.sleep(0.02)
+        t2 = threading.Thread(target=cb.clear_queue)
+        t2.start()
+        t2.join()
+        await asyncio.sleep(0.01)
+        await cb.queue.put(_DummyFrame(60.0))
+        f3 = await asyncio.wait_for(recv_task, timeout=0.5)
+        if f3.time != 60.0:
+            return [f"expected fresh frame 60.0 after barge-in wakeup, got {f3.time}"]
+        return []
+
+    return name, asyncio.run(_run())
+
+
+def check_fast_chat_wake_and_thanks():
+    """2026-12-14 call 1797236538733-vkg58: wake-words ('จาวิทย์', 'ฮัลโห', 'ฮัลโหลยังอยู่ไหมครับ')
+    and compound thanks ('เข้าใจแล้วครับขอบคุณมากเลย') must hit FAST_CHAT without brain lookup,
+    while real questions with wake-word/thanks must still go to BC Brain."""
+    name = "fast_chat: wake-word & compound thanks skip brain search safely"
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    fc_node = next((n for n in tree.body if isinstance(n, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "FAST_CHAT" for t in n.targets)), None)
+    if fc_node is None:
+        return name, ["FAST_CHAT not found in voice_agent.py"]
+    ns = {"re": re}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[fc_node], type_ignores=[])), str(SOURCE), "exec"), ns)
+    fc = ns["FAST_CHAT"]
+    problems = []
+    for should_match in ("จาวิทย์", "จาร์วิสครับ", "ฮัลโห", "ฮัลโหลยังอยู่ไหมครับ", "เข้าใจแล้วครับขอบคุณมากเลย", "สวัสดีครับ"):
+        if not fc.match(should_match):
+            problems.append(f"missed FAST_CHAT: {should_match!r}")
+    for must_not_match in ("จาร์วิส วิธีนับสต็อกครับ", "เข้าใจแล้วครับ แล้วราคาเท่าไหร่", "ขอบคุณครับ อยากถามเรื่องเช็คธนาคารต่อ"):
+        if fc.match(must_not_match):
+            problems.append(f"false FAST_CHAT match: {must_not_match!r}")
+    return name, problems
+
+
 LOUD, FAR = -24.0, -40.0  # a caller at the phone; a voice the line or the room keeps far off
 CHECKS = [
     # the caller's first word is one the secretary is saying: no echo on a phone line, so it is the caller
@@ -184,6 +286,8 @@ CHECKS = [
     # 2026-11-23 17:00:00: the caller's "ใช่" to "...ใช่ไหมครับ" was dropped as the secretary's own voice
     lambda: check_turn("phone: a yes made of the question's word is a turn", True, ASKING, "ใช่", False),
     lambda: check_turn("browser: its own words back are still echo", False, ASKING, "ใช่ไหมครับ", True),
+    check_audio_callback_no_barge_freeze,
+    check_fast_chat_wake_and_thanks,
 ]
 
 
