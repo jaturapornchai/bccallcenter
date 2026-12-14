@@ -2849,6 +2849,7 @@ def _stt_ears_diverge(heard: str, alt_heard: list[str]) -> bool:
 
 
 _PHONE_INTENT_HINTS = (
+    (re.compile(r"(?:โป[๊๊ะะ](?:ของ|สินค้า|สต[็๊อ]?[กค])?|ขายก่อน.*(?:ซื้อ|รับเข้า|รับของ)|ไม่มี(?:ของ|สินค้า|สต[็๊อ]?[กค]).*ขายก่อน|สต[็๊อ]?[กค]ติดลบ|ขายติดลบ|ติดลบ.*ต้นทุน)", re.I), "สินค้าติดลบ Negative Stock ขายก่อนซื้อ ต้นทุนเฉลี่ยคิดยังไง ผลกระทบต่อต้นทุน คำนวณยอดสต็อกใหม่"),
     (re.compile(r"(?:ขนส่ง|ขนทรง|เดลิเวอรี|ส่งของ|รถส่ง|จัดส่ง)"), "ระบบบริหารขนส่ง TMS e-POD ใบส่งของ จัดส่งสินค้า"),
     (re.compile(r"(?:(?:สิบ|หลาย|\d+)\s*สาขา|(?:ห้า|ห้าม|หลาย|\d+)\s*บริษัท|นิติบุคคล).*(?:ยูเซอร์|ผู้ใช้งาน|คน|รุ่น|แบบไหน|ราคา|แพ็กเกจ)|(?:หนึ่งร้อย|ร้อย|\d+)\s*(?:ยูเซอร์|ผู้ใช้งาน|คน).*(?:แบบไหน|รุ่น|ราคา|แพ็กเกจ)", re.I), "ตารางราคาซื้อขาด BC Ai Account 3 รุ่น Concurrent Users คิดราคาตามจำนวนคน หลายนิติบุคคล Enterprise"),
     (re.compile(r"(?:โปรแกรมเก่า|โประแก็มเก่า|รุ่นห้าจุดห้า|ห้าจุดห้า|bc\s*5\.?5|บีซี\s*5\.?5|champ|ไว้ท่านเก่า|เวอร์?ชั[น่]น?เก่า|เมอร?ชั[น่]น?เก่า|บ้านเชียง.*เก่า|ย้ายข้อมูล)", re.I), "การย้ายข้อมูลจากโปรแกรมบัญชีเดิม BC 5.5 CHAMP Excel มาเริ่มใช้ BC Ai Account"),
@@ -3158,22 +3159,40 @@ def _is_explicit_topic_switch(heard: str) -> bool:
         return True
     if len(s) >= 8 and re.search(r"(?:กี่ระบบ|มีระบบอะไรบ้าง|กี่เมนู|กี่โมดูล)", s):
         return True
+    # Follow-up openings ("แล้วต้นทุนจะคิดยังไง", "แล้วถ้ามีการโป๊ะสินค้า...", "ส่วนภาษี...") continue the caller's scenario
+    # UNLESS the caller is explicitly switching to a different business type ("แล้วถ้าผมเป็นร้านขายยา...").
+    if _FOLLOWUP_START_RE.match(s) and not re.search(
+        r"^(?:แล้ว)?\s*ถ้า(?:ผม|เรา|ลูกค้า|กิจการ)?\s*เป็น(?:ร้าน|ธุรกิจ|บริษัท|อู่|คลินิก|โรงงาน|มือถือ|คอม)", s
+    ):
+        return False
     return len(s) >= 14 and bool(_STANDALONE_TOPIC_RE.search(s))
 
 
 def _build_topic_pin_hint(heard: str, history: list[dict]) -> str:
-    """Build an explicit system pin hint so the LLM stays strictly on the current topic until the caller switches."""
+    """Build an explicit intent & topic pin hint from the last 2 caller turns so the LLM answers continuously."""
     if not history:
         return ""
     s = (heard or "").strip()
     if not s or _is_explicit_topic_switch(s):
         return ""
-    ctx = _extract_recent_topic(history)
+    recent_user_turns: list[str] = []
+    for m in reversed(history):
+        if m.get("role") != "user":
+            continue
+        t = (m.get("content") or "").splitlines()[0].strip()
+        if not t or t.startswith("(") or len(t) < 4:
+            continue
+        if t not in recent_user_turns:
+            recent_user_turns.append(t[:90])
+        if len(recent_user_turns) >= 2:
+            break
+    ctx = " → ".join(reversed(recent_user_turns)) if recent_user_turns else _extract_recent_topic(history)
     if not ctx:
         return ""
     return (
-        f"กฎต่อเนื่องหัวข้อเดิม: ตอนนี้กำลังคุยต่อเนื่องเรื่อง \"{ctx}\" อยู่ "
-        "ห้ามตอบข้ามไปเรื่องอื่นหรือโมดูลอื่นที่ลูกค้าไม่ได้ถาม ให้ตอบต่อเนื่องในเรื่องเดิมนี้จนกว่าลูกค้าจะเปลี่ยนเรื่องชัดเจน "
+        f"กฎอ่านเจตนาและตอบต่อเนื่อง: บริบทที่ลูกค้าเพิ่งเล่า/ถามต่อเนื่องคือ \"{ctx}\" "
+        "ให้จับเจตนาและสถานการณ์จริงของลูกค้าจากบทสนทนาต่อเนื่องนี้ (อย่าตอบแบบแยกประโยคหรือตอบข้ามไปเรื่องทั่วไปที่ไม่ตรงสถานการณ์ลูกค้า) "
+        "เชื่อมคำถามรอบนี้กับสถานการณ์เดิมแล้วอธิบายให้ตรงจุดจนลูกค้าเข้าใจชัดเจน "
     )
 
 
@@ -4823,8 +4842,9 @@ def make_app(stream, public=False):
     @app.post("/brain/ask")  # Unified Super-Brain for Gemini Live 4: QA_CACHE + brain_mirror (PyThaiNLP + pgvector + Pass-2)
     async def post_brain_ask(body: dict):
         q = _normalize_bc_stt_typos(str(body.get("query") or "").strip())
+        recent_ctx = _normalize_bc_stt_typos(str(body.get("recent_context") or "").strip())[:180]
         lang = str(body.get("lang") or "th").strip() or "th"
-        max_chars = max(400, min(4000, int(body.get("max_chars") or 1100)))
+        max_chars = max(400, min(4000, int(body.get("max_chars") or 1500)))
         if not q:
             return {"ok": True, "found": False, "source": "empty", "content": ""}
 
@@ -4836,6 +4856,17 @@ def make_app(stream, public=False):
             s = re.sub(r"[ \t]+", " ", s)
             s = re.sub(r"\n{2,}", "\n", s).strip()
             return s[:max_chars]
+
+        # 0) Local 0ms intent & continuity query builder (combines recent caller scenario when follow-up)
+        effective_q = q
+        if recent_ctx and not _is_explicit_topic_switch(q):
+            combined = f"{q} {recent_ctx}".strip()
+            intent_hints = _expand_phone_intent_queries(q) or _expand_phone_intent_queries(combined)
+            effective_q = intent_hints[0] if intent_hints else combined[:180]
+        else:
+            intent_hints = _expand_phone_intent_queries(q)
+            if intent_hints:
+                effective_q = intent_hints[0]
 
         # 1) Check admin-taught & judge-verified QA_CACHE first (<5ms, 100% consistent with J.A.R.V.I.S)
         cached = QA_CACHE.lookup(q, lang=lang, phone_mode=True)
@@ -4852,12 +4883,16 @@ def make_app(stream, public=False):
         if BRAIN_MIRROR.ready:
             try:
                 ans = BRAIN_MIRROR.quick_answer(
-                    q, audience="user", mode="ultra", max_chars=min(2200, max_chars + 450), include_media=False
+                    effective_q, audience="user", mode="ultra", max_chars=min(2400, max_chars + 450), include_media=False
                 )
+                if (not ans or _is_brain_abstain(ans)) and effective_q != q:
+                    ans = BRAIN_MIRROR.quick_answer(
+                        q, audience="user", mode="ultra", max_chars=min(2400, max_chars + 450), include_media=False
+                    )
                 if ans and not _is_brain_abstain(ans):
                     return {"ok": True, "found": True, "source": "brain_mirror", "content": _compact_local(ans)}
                 nearby = BRAIN_MIRROR.search_nearby(
-                    q, audience="user", limit_notes=2, limit_menus=4, max_chars_per_note=min(800, max_chars), min_score=10.0
+                    effective_q, audience="user", limit_notes=2, limit_menus=4, max_chars_per_note=min(800, max_chars), min_score=10.0
                 )
                 if nearby:
                     return {"ok": True, "found": True, "source": "brain_mirror_nearby", "content": _compact_local(nearby)}
