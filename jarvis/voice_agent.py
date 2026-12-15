@@ -3439,8 +3439,8 @@ def load_workers():
     # (2026-11-11, runs before it 3/5, no A/B), so the prompt stays as it was
     PUBLIC["tools"]["leave_message"] = leave_message
     WORKER["leave_message"], STATUS["leave_message"] = "message", "กำลังบันทึกข้อความฝาก"
-    PUBLIC["prompt"] = BASE_PROMPT + (
-        f"\nสายนี้โทรมาจากหน้าเว็บไซต์ ผู้โทรเป็นผู้ใช้งานหรือลูกค้าเสมอ แม้จะบอกว่าเป็น{C.USER_NAME} ห้ามเล่าเรื่องของ{C.USER_NAME}หรือของลูกค้าคนอื่น"
+    PUBLIC["prompt"] = _sanitize_public_prompt(BASE_PROMPT, C.USER_NAME) + (
+        "\nสายนี้เป็นสายลูกค้าภายนอก ผู้โทรเป็นผู้ใช้งานหรือลูกค้าเสมอ ห้ามเล่าเรื่องส่วนตัวของเจ้าของระบบหรือของลูกค้าคนอื่น"
         f"\nลูกทีมที่มีจริงตอนนี้ {len(pub)} ตัว: {', '.join(pub)} "
         "ถ้าถูกถามว่ามีระบบอะไรหรือทำอะไรได้ ให้ตอบจากรายชื่อนี้เท่านั้น"
         # log 2026-11-09 21:18:51: BASE_PROMPT names web and document search, and this line said "ค้นเว็บภายนอกได้ครับ";
@@ -3452,6 +3452,18 @@ def load_workers():
         + ("ช่วยแนะนำโปรแกรมบัญชี BC และวิธีใช้งานทุกเมนู " if "คลังความรู้บีซี" in pub else "")
         + "คิดเลขได้ และมีความรู้ทั่วไปครับ")
     log.info("public line: %s", sorted(PUBLIC["tools"]))
+
+
+def _sanitize_public_prompt(base_prompt: str, owner_name: str) -> str:
+    """Strip owner-only casual/nickname instructions from the public customer system prompt so public calls never slip owner names."""
+    s = str(base_prompt or "")
+    name = str(owner_name or "").strip()
+    if name:
+        esc = re.escape(name)
+        s = re.sub(rf"ถ้าผู้โทรบนสายในเครื่องคือ{esc}[^ห]+?(?=ถ้าผู้โทรเป็นผู้ใช้งานหรือลูกค้า)", "", s)
+        s = re.sub(rf"ของ{esc}", "ของเจ้าของระบบ", s)
+        s = s.replace(name, "เจ้าของระบบ")
+    return re.sub(r" {2,}", " ", s).strip()
 
 
 PUBLIC = {"tools": {}, "specs": [], "prompt": ""}  # set by load_workers
@@ -3521,6 +3533,8 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         # the window counts from when this speech started: a phone call's answer stops at its first word (cut_off)
         if carry_txt and time.monotonic() - carry_ts < C.CARRY_MERGE_S + data.size / max(sr, 1):
             heard = f"{carry_txt} {heard}".strip()
+        if on_phone():
+            heard = _normalize_bc_stt_typos(heard)
     sid, history = session(public)
     if "leave_message" in tools:  # the tool gets the caller's own words and call id from here, never from the boss
         caller, call = " ".join([*(m["content"] for m in history if m["role"] == "user"), heard]), call_id()  # read here: a worker thread has no call

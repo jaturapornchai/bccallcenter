@@ -452,6 +452,32 @@ def check_call_center_meta_and_closing_fixes():
     return name, problems
 
 
+def check_public_prompt_no_owner_leak_and_stt_norm():
+    """2026-12-16 call 1797355875947-7sgc6: public customer call leaked 'ลุง... เอ้ย' from owner-name lines in PUBLIC['prompt'],
+    and raw 'VC Account คืออะไร' went to batch_ask/LLM before _normalize_bc_stt_typos converted VC -> BC."""
+    name = "public_safety: PUBLIC prompt strips owner name & phone reply normalizes VC->BC"
+    src = SOURCE.read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    fn_node = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_sanitize_public_prompt"), None)
+    problems = []
+    if fn_node is None:
+        problems.append("_sanitize_public_prompt not found in voice_agent.py")
+    else:
+        import config as C
+        ns = {"re": re}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[fn_node], type_ignores=[])), str(SOURCE), "exec"), ns)
+        cleaned = ns["_sanitize_public_prompt"](C.SYSTEM_PROMPT, C.USER_NAME)
+        if C.USER_NAME in cleaned or "ลุง" in cleaned:
+            problems.append(f"owner name still leaked in sanitized public prompt: {C.USER_NAME!r}")
+        if "โปรแกรมบีซีเอไอแอคเคาท์" not in cleaned:
+            problems.append("sanitized public prompt accidentally stripped core BC Ai Account instructions")
+    if 'PUBLIC["prompt"] = _sanitize_public_prompt(' not in src:
+        problems.append("PUBLIC['prompt'] does not call _sanitize_public_prompt()")
+    if "heard = _normalize_bc_stt_typos(heard)" not in src:
+        problems.append("reply() does not normalize heard with _normalize_bc_stt_typos() before search/LLM")
+    return name, problems
+
+
 LOUD, FAR = -24.0, -40.0  # a caller at the phone; a voice the line or the room keeps far off
 CHECKS = [
     # the caller's first word is one the secretary is saying: no echo on a phone line, so it is the caller
@@ -498,6 +524,7 @@ CHECKS = [
     check_repeat_request_skips_brain_re_search,
     check_voice_gender_and_ctx_isolation,
     check_call_center_meta_and_closing_fixes,
+    check_public_prompt_no_owner_leak_and_stt_norm,
 ]
 
 
