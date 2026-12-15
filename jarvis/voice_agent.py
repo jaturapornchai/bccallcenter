@@ -243,6 +243,7 @@ LAST_WAIT_AT: dict[str, float] = {}  # webrtc_id -> monotonic ts of last wait fi
 PENDING_LANG_CONFIRM: dict[str, str] = {}  # webrtc_id -> detected other language awaiting caller confirmation
 CALL_GREET_SENT_AT: dict[str, float] = {}  # webrtc_id -> monotonic ts when greeting/intro started (detect early barge-in)
 CALL_CUT_PLAYED: dict[str, tuple[float, set[str]]] = {}  # webrtc_id -> (ts, actually-played phrases) snapshotted at barge-in cut_off()
+CALL_LAST_BRAIN: dict[str, tuple[float, str, str]] = {}  # webrtc_id -> (ts, query, grounded brain snippet) for repeat turns
 
 CALLER_PROFILES_PATH = os.path.join(C.SESSIONS_DIR, "caller_profiles.json")
 CALLER_PROFILES_LOCK = threading.Lock()
@@ -2985,10 +2986,20 @@ _NON_SEARCH_STRIP_RE = re.compile(
     r"(?:สวัสดี|หวัดดี|ฮัลโหล|ครับผม|นะครับ|นะคะ|ครับ|ค่ะ|คะ|คับ|ผมชื่อว่า|ดิฉันชื่อว่า|หนูชื่อว่า|ฉันชื่อว่า|พี่ชื่อว่า|"
     r"ผมชื่อ|ดิฉันชื่อ|หนูชื่อ|ฉันชื่อ|พี่ชื่อ|เรียกผมว่า|เรียกพี่ว่า|เรียกว่า|ชื่อเล่นว่า|ชื่อเล่น|ชื่อว่า|ชื่อ|คุณ|พี่|ท่าน)"
 )
-_CB_INTENT_ONLY_RE = re.compile(r"(?:ฝากเบอร์|โทรกลับ|ติดต่อกลับ|คุยกับพนักงาน|ขอพบพนักงาน|พนักงานโทร(?:หา|กลับ)|ให้พนักงานโทร|โทรหาผม|เบอร์นี้|เบอร์เดิม|ใช่เบอร์นี้)")
+_CB_INTENT_ONLY_RE = re.compile(
+    r"(?:ฝากเบอร์|โทรกลับ|ติดต่อกลับ|คุยกับพนักงาน|ขอพบพนักงาน|ขอสายพนักงาน|โอนสาย(?:ให้)?พนักงาน|"
+    r"พนักงานโทร(?:หา|กลับ)|ให้พนักงานโทร|โทรหาผม|เบอร์นี้|เบอร์เดิม|ใช่เบอร์นี้|"
+    r"เปลี่ยน(?:เป็น)?(?:เสียง|พนักงาน)?(?:ผู้หญิง|ผู้ชาย)|(?:เสียง|พนักงาน)(?:ที่เป็น)?(?:ผู้หญิง|ผู้ชาย))"
+)
 _REAL_Q_OR_PRODUCT_RE = re.compile(
     r"(?:ราคาเท่าไหร่|ราคา|กี่บาท|แพ็กเกจ|รุ่น|เวอร์ชัน|เวอร์ชั่น|ทำได้ไหม|ทำได้มั้ย|ยังไง|อย่างไร|เมนูไหน|คืออะไร|ต่างกัน|"
     r"เว็บไซต์|เว็บไหน|เบอร์อะไร|ติดต่อที่ไหน|สินค้า|สต็อก|สต๊อก|บัญชี|ภาษี|รายงาน|ติดตั้ง|คลาวด์|ออฟฟิศ|ลองใช้|เดโม|โปรแกรม|ระบบ)"
+)
+_REPEAT_PREV_ANSWER_RE = re.compile(
+    r"(?:อะไรนะ(?:คะ|ครับ|คับ)?|ขออีกรอบ|ขออีกที|พูดอีก(?:ที|รอบ)|พูดใหม่|อธิบายอีก(?:ที|รอบ)|อธิบายใหม่|"
+    r"ทวนอีก(?:ที|รอบ)|ทวนใหม่|ฟังไม่ทัน|ฟังไม่ชัด|ไม่ได้ยิน|ไม่ค่อยชัด|ไม่ชัด|ว่าไงนะ|ว่าอะไรนะ|"
+    r"พูดช้า(?:ๆ|ลง)|ช้าลงหน่อย|\brepeat\b|say that again|\bpardon\b)",
+    re.I,
 )
 _CALL_META_ASK_RE = re.compile(
     r"(?:โทร(?:หา|มา|เข้า).*กี่(?:รอบ|ครั้ง)|รวมแล้วโทรกี่ครั้ง|จำได้(?:ไหม|หรือเปล่า|รึเปล่า).*(?:กี่รอบ|กี่ครั้ง|คุยอะไร)|"
@@ -3001,10 +3012,31 @@ _CLOSING_ONLY_RE = re.compile(
     r"(?:โอเค|ขอบคุณ|ได้(?:เลย)?).*(?:เดี๋ยว|จะ).*?(?:เข้า)?ไป(?:ลอง|ทดลอง|ดู))"
 )
 _BOILERPLATE_CTX_RE = re.compile(
-    r"(?:เจาร์วิสครับ|เวอร์ชันล่าสุดคือบีซีเอไอแอคเคาท์|ผู้ช่วยเอไอของบีซีคอลเซ็นเตอร์|ยินดีที่ได้คุยกันอีกครั้ง|"
+    r"(?:เจาร์วิสครับ|เวอร์ชันล่าสุดคือบีซีเอไอแอคเคาท์|ผู้ช่วยเอไอ(?:อัตโนมัติ)?ของบีซีคอลเซ็นเตอร์|ยินดีที่ได้คุยกันอีกครั้ง|"
     r"ยินดีที่ได้รู้จัก|ได้ยินชื่อคุณ|คุยได้ทุกภาษา|อยากให้ช่วยเรื่องอะไร|"
     r"ยังไม่มีข้อมูลยืนยัน|ไม่มีข้อมูลยืนยัน|สัญญาณไม่ค่อยชัด|ขอฟังอีกครั้ง|มีอะไรอยากรู้เพิ่ม|ขอบคุณที่โทรมานะครับ)"
 )
+
+
+def _is_repeat_request_phone_turn(heard: str, history: list[dict]) -> bool:
+    """True when the caller only asks to repeat/slow-down the previous substantive AI reply."""
+    s = (heard or "").strip()
+    if not s or len(s) > 45 or not history:
+        return False
+    if not _REPEAT_PREV_ANSWER_RE.search(s):
+        return False
+    if _REAL_Q_OR_PRODUCT_RE.search(s):
+        return False
+    for m in reversed(history[-4:]):
+        if m.get("role") != "assistant":
+            continue
+        c = (m.get("content") or "").partition(C.SCREEN_MARK)[0].strip()
+        if not c or c.startswith(("(", C.SILENT_MARK)):
+            continue
+        if _BOILERPLATE_CTX_RE.search(c):
+            continue
+        return True
+    return False
 
 
 def _extract_recent_topic(history: list[dict], current_name: str = "") -> str:
@@ -3028,6 +3060,13 @@ def _extract_recent_topic(history: list[dict], current_name: str = "") -> str:
                 if meta_re is not None and meta_re.search(c):
                     continue
                 if close_re is not None and close_re.search(c):
+                    continue
+                prod_re = globals().get("_REAL_Q_OR_PRODUCT_RE")
+                cb_re = globals().get("_CB_INTENT_ONLY_RE")
+                rep_re = globals().get("_REPEAT_PREV_ANSWER_RE")
+                if cb_re is not None and cb_re.search(c) and (prod_re is None or not prod_re.search(c)):
+                    continue
+                if rep_re is not None and rep_re.search(c) and (prod_re is None or not prod_re.search(c)):
                     continue
                 if current_name and current_name in c and strip_re is not None:
                     rem_n = re.sub(r"[\s.,!?…]+", "", strip_re.sub(" ", c.replace(current_name, " ")))
@@ -3669,6 +3708,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             and not DATE_ASK.search(heard)
             and not SUM_ASK.search(masked(heard))
             and not (history and TOPIC_ASK.search(history[-1]["content"]))
+            and not _is_repeat_request_phone_turn(heard, history)
         )
         if can_qa_cache and (cached_qa := QA_CACHE.lookup(heard, lang=active_lang or "th", phone_mode=on_phone())):
             cached_sents = cached_qa["sentences"]
@@ -3710,7 +3750,19 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         elif heard and on_phone() and re.search(r"(?:วันที่(?:เท่าไหร่|ไหร่|อะไร)|วันอะไร|กี่โมง)", heard) and not _REAL_Q_OR_PRODUCT_RE.search(heard):
             pass  # pure date/time question already supplied by clock_note(): skip brain search & avoid dragging previous topic
         elif heard and on_phone() and _is_non_search_phone_turn(heard, detected_name, history, name_corrected=name_corrected, current_name=c_name):
-            pass  # name intro/repeat, bare ack, caller-meta question, closing, or pure callback confirm/request: 0ms wait filler / 0 MCP call
+            pass  # name intro/repeat, bare ack, caller-meta question, closing, or pure callback/voice-gender request: 0ms wait filler / 0 MCP call
+        elif heard and on_phone() and _is_repeat_request_phone_turn(heard, history):
+            # Caller asked to repeat/slow-down the previous answer: reuse grounded facts from the prior turn so AI never falsely Abstains or contradicts itself
+            prev_brain = CALL_LAST_BRAIN.get(cid) if cid else None
+            brain_note = ""
+            if prev_brain and (time.monotonic() - prev_brain[0]) <= 300.0 and prev_brain[2]:
+                brain_note = f"\nข้อมูลอ้างอิงเดิมจากสมอง BC (ใช้ยึดข้อเท็จจริงเดิมเท่านั้น): {prev_brain[2]}"
+                read = True
+            now += (
+                "\n(ระบบ: ลูกค้าฟังไม่ทันและขอให้พูดซ้ำจากคำตอบรอบก่อนหน้า ห้ามค้นซ้ำ ห้ามปฏิเสธหรือกลับคำข้อมูลที่เพิ่งตอบไปแล้ว "
+                "และห้ามแต่งเติมข้อเท็จจริงใหม่ ให้ทวนสาระสำคัญจากคำตอบรอบก่อนหน้าให้ช้าลง ชัดขึ้น และฟังง่ายขึ้นตามข้อเท็จจริงเดิมเท่านั้น"
+                f"{brain_note})"
+            )
         elif heard and not on_phone() and not stay_topic and (wording := search_words(history, heard))[1] and not was:  # off the topic, maybe misheard: ask, search nothing
             topic, new = wording[1]
             log.info("topic jump? %s -> %s", topic, new)  # the log watcher learns from these
@@ -3883,6 +3935,13 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                     has_nearby = True
             used_nearby_only = abstained and has_nearby
             found = " ".join(f"[{n}] {t}" for (n, _), t in zip(calls, texts))
+            if cid and read and not abstained and found:
+                now_m = time.monotonic()
+                if len(CALL_LAST_BRAIN) > 128:
+                    for k, (ts, _, _) in list(CALL_LAST_BRAIN.items()):
+                        if now_m - ts > 600:
+                            CALL_LAST_BRAIN.pop(k, None)
+                CALL_LAST_BRAIN[cid] = (now_m, query, found[:2200])
             topic_pin_hint = _build_topic_pin_hint(heard, history)
             target_cue = _build_answer_target_cue(heard) if phone_mode else ""
             prefix_hints = "\n".join(x for x in (target_cue, topic_pin_hint) if x)

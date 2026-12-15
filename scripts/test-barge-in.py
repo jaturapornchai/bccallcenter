@@ -349,6 +349,80 @@ def check_lead_nudge_catches_correct_confirm():
     return name, problems
 
 
+def check_repeat_request_skips_brain_re_search():
+    """2026-12-15 call 1797310173068-r3f81: caller said 'อะไรนะคะขออีกรอบ' after a grounded answer on steel trading;
+    running a fresh quick_answer produced Abstain and made AI contradict itself. Repeat turns must reuse previous evidence."""
+    name = "continuity: repeat request ('อะไรนะคะขออีกรอบ') skips fresh Abstain search"
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    wanted = {
+        "_REAL_Q_OR_PRODUCT_RE", "_REPEAT_PREV_ANSWER_RE", "_BOILERPLATE_CTX_RE",
+        "_is_repeat_request_phone_turn",
+    }
+    picked = [n for n in tree.body if defined_names(n) & wanted]
+    ns = {"re": re, "C": type("C", (), {"SCREEN_MARK": "[จอ]", "SILENT_MARK": "[เงียบ]"})}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=picked, type_ignores=[])), str(SOURCE), "exec"), ns)
+    fn = ns.get("_is_repeat_request_phone_turn")
+    if not callable(fn):
+        return name, ["_is_repeat_request_phone_turn not found in voice_agent.py"]
+    history_with_answer = [
+        {"role": "assistant", "content": "สวัสดีครับ ผมเจาร์วิส ผู้ช่วยเอไออัตโนมัติของบีซีคอลเซ็นเตอร์ครับ"},
+        {"role": "user", "content": "เป็นเทรดขายเหล็กอะค่ะ"},
+        {"role": "assistant", "content": "ขายเหล็กนี่เข้าทางเลยครับ ระบบรองรับหน่วยนับขนานอย่างเส้น มัด ตัน หรือตารางเมตรได้ในตัวเดียวครับ"},
+    ]
+    history_greet_only = [
+        {"role": "assistant", "content": "สวัสดีครับ ผมเจาร์วิส ผู้ช่วยเอไออัตโนมัติของบีซีคอลเซ็นเตอร์ครับ"},
+    ]
+    problems = []
+    for phrase in ("อะไรนะคะขออีกรอบ", "ขออีกรอบค่ะ", "พูดอีกทีได้ไหมครับ", "ฟังไม่ทันค่ะ", "ไม่ชัดขอใหม่ครับ", "พูดช้าๆ อีกรอบ"):
+        if not fn(phrase, history_with_answer):
+            problems.append(f"missed repeat request: {phrase!r}")
+    if fn("อะไรนะคะขออีกรอบ", []):
+        problems.append("matched repeat on empty history")
+    if fn("อะไรนะคะขออีกรอบ", history_greet_only):
+        problems.append("matched repeat when only startup greeting existed")
+    for new_q in ("ขออีกรอบ เรื่องราคาแพ็กเกจเท่าไหร่", "พูดใหม่เรื่องระบบสต็อกหน่อยค่ะ", "เป็นเทรดขายเหล็กอะค่ะ"):
+        if fn(new_q, history_with_answer):
+            problems.append(f"false repeat match on new question: {new_q!r}")
+    src = SOURCE.read_text(encoding="utf-8")
+    if "CALL_LAST_BRAIN" not in src:
+        problems.append("CALL_LAST_BRAIN cache missing from voice_agent.py")
+    return name, problems
+
+
+def check_voice_gender_and_ctx_isolation():
+    """2026-12-15 call 1797310173068-r3f81: asking for female voice/staff must not trigger accounting brain Abstain,
+    and callback/repeat phrases must not hijack _extract_recent_topic."""
+    name = "non_search: female-voice request skips brain & does not hijack recent topic"
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    wanted = {
+        "_NON_SEARCH_STRIP_RE", "_CB_INTENT_ONLY_RE", "_REAL_Q_OR_PRODUCT_RE",
+        "_CALL_META_ASK_RE", "_CLOSING_ONLY_RE", "_BOILERPLATE_CTX_RE",
+        "_REPEAT_PREV_ANSWER_RE", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail",
+        "_extract_recent_topic", "_is_non_search_phone_turn",
+    }
+    picked = [n for n in tree.body if defined_names(n) & wanted]
+    ns = {"re": re, "C": type("C", (), {"SCREEN_MARK": "[จอ]", "SILENT_MARK": "[เงียบ]"})}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=picked, type_ignores=[])), str(SOURCE), "exec"), ns)
+    is_non = ns["_is_non_search_phone_turn"]
+    extract = ns["_extract_recent_topic"]
+    hist = [
+        {"role": "user", "content": "เป็นเทรดขายเหล็กอะค่ะ"},
+        {"role": "assistant", "content": "ระบบรองรับหน่วยนับขนานอย่างเส้น มัด ตันครับ"},
+        {"role": "user", "content": "อะไรนะคะขออีกรอบ"},
+        {"role": "user", "content": "ขอคุยกับพนักงานที่เป็นผู้หญิงได้ไหมคะไม่สะดวกใจคุยกับผู้ชาย"},
+    ]
+    problems = []
+    for phrase in ("ไม่สามารถเปลี่ยนผู้หญิงให้ได้เหรอ", "เปลี่ยนเป็นเสียงผู้หญิงได้ไหมคะ", "ขอคุยกับพนักงานที่เป็นผู้หญิงได้ไหมคะ"):
+        if not is_non(phrase, "", hist):
+            problems.append(f"missed non-search on voice/staff request: {phrase!r}")
+    if is_non("เปลี่ยนระบบบัญชีเป็นตัวใหม่ได้ไหม", "", hist):
+        problems.append("false non-search on real product question")
+    topic = extract(hist)
+    if "ขายเหล็ก" not in topic:
+        problems.append(f"_extract_recent_topic hijacked -> {topic!r} (expected 'เป็นเทรดขายเหล็กอะค่ะ')")
+    return name, problems
+
+
 LOUD, FAR = -24.0, -40.0  # a caller at the phone; a voice the line or the room keeps far off
 CHECKS = [
     # the caller's first word is one the secretary is saying: no echo on a phone line, so it is the caller
@@ -392,6 +466,8 @@ CHECKS = [
     check_cut_played_snapshot,
     check_qa_cache_blocks_callback_pii,
     check_lead_nudge_catches_correct_confirm,
+    check_repeat_request_skips_brain_re_search,
+    check_voice_gender_and_ctx_isolation,
 ]
 
 
