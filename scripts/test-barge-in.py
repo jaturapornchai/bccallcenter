@@ -423,6 +423,35 @@ def check_voice_gender_and_ctx_isolation():
     return name, problems
 
 
+def check_call_center_meta_and_closing_fixes():
+    """2026-12-15 call 1797343189156-hh0dc: 'BC Core Center คืออะไร' misheard 'BC Call Center' and hit Brain Abstain,
+    while 'วางสายเลย' / 'แต่ไม่มีเวลาคุยแล้ว' ran unnecessary quick_answer lookups."""
+    name = "non_search: BC Call Center identity & hangup closing skip brain search"
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    wanted = {
+        "_normalize_bc_stt_typos", "_NON_SEARCH_STRIP_RE", "_CB_INTENT_ONLY_RE",
+        "_REAL_Q_OR_PRODUCT_RE", "_CALL_META_ASK_RE", "_CLOSING_ONLY_RE",
+        "_is_non_search_phone_turn",
+    }
+    picked = [n for n in tree.body if defined_names(n) & wanted]
+    ns = {"re": re}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=picked, type_ignores=[])), str(SOURCE), "exec"), ns)
+    norm = ns["_normalize_bc_stt_typos"]
+    is_non = ns["_is_non_search_phone_turn"]
+    problems = []
+    for raw in ("BC Core Center คืออะไร", "บีซีคอร์เซ็นเตอร์คืออะไร"):
+        fixed = norm(raw)
+        if "BC Call Center" not in fixed:
+            problems.append(f"normalize missed {raw!r} -> {fixed!r}")
+    for phrase in ("BC Core Center คืออะไร", "คุณเป็นใคร", "วางสายเลย", "แต่ไม่มีเวลาคุยแล้ว", "วางสายวางซ้าย"):
+        if not is_non(phrase, "", []):
+            problems.append(f"missed non-search: {phrase!r}")
+    for real_q in ("โปรแกรม BC Ai Account คืออะไร", "ราคาแพ็กเกจเท่าไหร่"):
+        if is_non(real_q, "", []):
+            problems.append(f"false non-search on real product question: {real_q!r}")
+    return name, problems
+
+
 LOUD, FAR = -24.0, -40.0  # a caller at the phone; a voice the line or the room keeps far off
 CHECKS = [
     # the caller's first word is one the secretary is saying: no echo on a phone line, so it is the caller
@@ -468,6 +497,7 @@ CHECKS = [
     check_lead_nudge_catches_correct_confirm,
     check_repeat_request_skips_brain_re_search,
     check_voice_gender_and_ctx_isolation,
+    check_call_center_meta_and_closing_fixes,
 ]
 
 
