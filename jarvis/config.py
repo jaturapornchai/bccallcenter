@@ -20,6 +20,7 @@ _SHARED_ROOT_KEYS = {
     "OLLAMA_BASE_URL", "OLLAMA_MODEL", "OLLAMA_API_KEY",
     "BRAIN_PG_HOST", "BRAIN_PG_PORT", "BRAIN_PG_DB", "BRAIN_PG_USER", "BRAIN_PG_PASSWORD",
     "BRAIN_PG_ENABLED", "BRAIN_EMBED_URL", "BRAIN_EMBED_MODEL",
+    "FINAL_STT_COMPUTE_TYPE", "FORCE_CPU",
 }
 _root_env = os.path.join(os.path.dirname(BASE_DIR), ".env.local")
 if os.path.exists(_root_env):
@@ -46,7 +47,7 @@ STT_VAD_PARAMS = dict(min_silence_duration_ms=400)  # Silero VAD gate used by vo
 FINAL_STT_MODEL = os.environ.get("FINAL_STT_MODEL", "typhoon-ai/typhoon-whisper-turbo")
 FINAL_STT_MODEL_DIR = os.environ.get("FINAL_STT_MODEL_DIR", os.path.join(BASE_DIR, "models", "typhoon-whisper-turbo-ct2"))
 MULTI_STT_MODEL = os.environ.get("MULTI_STT_MODEL", "mobiuslabsgmbh/faster-whisper-large-v3-turbo")
-FINAL_STT_COMPUTE_TYPE = "int8_float16"
+FINAL_STT_COMPUTE_TYPE = (os.environ.get("FINAL_STT_COMPUTE_TYPE") or "int8").strip()
 
 # --- LLMs: the boss and the judge (OpenAI-compatible: Gemini 3.1 Flash-Lite / DeepSeek / Ollama Cloud) ---
 OLLAMA_BASE_URL = (os.environ.get("OLLAMA_BASE_URL") or "https://ollama.com").strip().rstrip("/")
