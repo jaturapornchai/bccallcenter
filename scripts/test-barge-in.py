@@ -478,6 +478,85 @@ def check_public_prompt_no_owner_leak_and_stt_norm():
     return name, problems
 
 
+def check_real_call_fxl4q_stt_and_intent_routing():
+    """2026-12-17 call 1797445172239-fxl4q:
+    (1) STT mishearings 'BCX เขา'/'บีซีเอ็กเคาท์'/'BCouth' -> 'BC Ai Account' and 'บีซีคอนเซนเตอร์บีทีคอลเซ็นเซอร' -> 'BC Call Center',
+    (2) AI Copilot regex must NOT match 'เอไอ'/'AI' inside the product name 'บีซีเอไอแอคเคาท์'/'BC Ai Account',
+    (3) Signup ('จะสมัครบีซีเอไอแอคเคาท์ได้อย่างไร'), overview ('BC Ai Account คืออะไร', 'ช่วยอธิบายความสามารถเบื้องต้นหน่อยได้ไหม'),
+        and generic usage ('อยากจะรู้เรื่องการใช้งาน') must expand to canonical sales/start queries without ctx pollution."""
+    name = "retrieval: call fxl4q STT norm, no brand-AI hijack, signup/overview/usage routing"
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    wanted = {
+        "_PHONE_INTENT_HINTS", "_normalize_bc_stt_typos", "_expand_phone_intent_queries",
+        "_NON_SEARCH_STRIP_RE", "_CB_INTENT_ONLY_RE", "_REAL_Q_OR_PRODUCT_RE",
+        "_CALL_META_ASK_RE", "_CLOSING_ONLY_RE", "_BOILERPLATE_CTX_RE",
+        "_REPEAT_PREV_ANSWER_RE", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail",
+        "_STANDALONE_TOPIC_RE", "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE",
+        "_CONTINUATION_HINT_RE", "_EXPLICIT_TOPIC_SWITCH_RE",
+        "_stt_ears_diverge", "_extract_recent_topic", "_is_non_search_phone_turn",
+        "_build_phone_fallback_queries",
+    }
+    picked = [n for n in tree.body if defined_names(n) & wanted]
+    ns = {"re": re, "C": type("C", (), {"SCREEN_MARK": "[จอ]", "SILENT_MARK": "[เงียบ]"})}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=picked, type_ignores=[])), str(SOURCE), "exec"), ns)
+    norm = ns["_normalize_bc_stt_typos"]
+    expand = ns["_expand_phone_intent_queries"]
+    is_non = ns["_is_non_search_phone_turn"]
+    extract = ns["_extract_recent_topic"]
+    build_q = ns["_build_phone_fallback_queries"]
+    problems = []
+
+    for raw in ("BCX เขาคืออะไร", "บีซีเอ็กเคาท์คืออะไร", "BCouth คืออะไร"):
+        fixed = norm(raw)
+        if "BC Ai Account" not in fixed:
+            problems.append(f"STT norm missed BC Ai Account: {raw!r} -> {fixed!r}")
+
+    cc_fixed = norm("บีซีคอนเซนเตอร์บีทีคอลเซ็นเซอรคืออะไร")
+    if "BC Call Center" not in cc_fixed:
+        problems.append(f"STT norm missed BC Call Center: {cc_fixed!r}")
+    if not is_non(cc_fixed, "", []):
+        problems.append(f"BC Call Center ask not treated as non-search: {cc_fixed!r}")
+    if extract([{"role": "user", "content": cc_fixed}]):
+        problems.append(f"BC Call Center meta ask polluted _extract_recent_topic: {cc_fixed!r}")
+
+    signup_hints = " ".join(expand("จะสมัครบีซีเอไอแอคเคาท์ได้อย่างไร"))
+    if "Copilot" in signup_hints:
+        problems.append(f"AI Copilot regex falsely hijacked signup query: {signup_hints!r}")
+    if not ("Demo" in signup_hints and "@bcaccount" in signup_hints and "02-124-4148" in signup_hints):
+        problems.append(f"signup query missed demo/pricing/contact hint: {signup_hints!r}")
+
+    if "Copilot" in " ".join(expand("BC Ai Account ใช้งานยังไง")):
+        problems.append("AI Copilot regex falsely hijacked 'BC Ai Account ใช้งานยังไง'")
+    for ai_q in ("บทบาทของ AI ใน BC Ai Account ทำอะไรได้บ้าง", "เอไอช่วยอะไรได้บ้างในบีซีเอไอแอคเคาท์"):
+        if "Copilot" not in " ".join(expand(ai_q)):
+            problems.append(f"real AI Copilot ask missed hint: {ai_q!r}")
+    if "Demo" in " ".join(expand("สมัครพาร์ตเนอร์สำนักงานบัญชียังไง")):
+        problems.append("partner signup falsely hijacked to general purchase hint")
+
+    for ov_q in ("BCX เขาคืออะไร", "BC Ai Account คืออะไร", "ช่วยอธิบายความสามารถเบื้องต้นหน่อยได้ไหม"):
+        ov_hints = " ".join(expand(ov_q))
+        if not ("ภาพรวมจุดเด่น BC Ai Account" in ov_hints and "15 ระบบ" in ov_hints):
+            problems.append(f"overview ask missed sales-overview hint: {ov_q!r} -> {ov_hints!r}")
+
+    usage_hints = " ".join(expand("อยากจะรู้เรื่องการใช้งาน"))
+    if not ("วันแรกที่เริ่มใช้ BC Ai Account" in usage_hints and "7 ขั้นตอน" in usage_hints):
+        problems.append(f"generic usage ask missed start-first-day hint: {usage_hints!r}")
+    if "7 ขั้นตอน" in " ".join(expand("อยากจะรู้เรื่องการใช้งานระบบสต็อก")):
+        problems.append("module-specific usage ask falsely matched generic 7-step hint")
+
+    fb = build_q(
+        "จะสมัครบีซีเอไอแอคเคาท์ได้อย่างไร",
+        ["จะเป็นหมักดีที่จะสมัครได้อย่างไร"],
+        [{"role": "user", "content": "อยากจะรู้เรื่องการใช้งาน"}],
+    )
+    if not fb or "Copilot" in fb[0] or "Demo" not in fb[0]:
+        problems.append(f"fallback queries wrong for signup turn: {fb!r}")
+    if any("อยากจะรู้เรื่องการใช้งาน" in q for q in fb):
+        problems.append(f"standalone signup turn polluted by prior ctx_anchor: {fb!r}")
+
+    return name, problems
+
+
 LOUD, FAR = -24.0, -40.0  # a caller at the phone; a voice the line or the room keeps far off
 CHECKS = [
     # the caller's first word is one the secretary is saying: no echo on a phone line, so it is the caller
@@ -525,6 +604,7 @@ CHECKS = [
     check_voice_gender_and_ctx_isolation,
     check_call_center_meta_and_closing_fixes,
     check_public_prompt_no_owner_leak_and_stt_norm,
+    check_real_call_fxl4q_stt_and_intent_routing,
 ]
 
 
