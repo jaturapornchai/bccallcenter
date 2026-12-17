@@ -42,6 +42,7 @@ const handle = app.getRequestHandler();
 const brainStore = new LocalBrainStore();
 const qualityStore = new QualityReviewStore();
 const QUALITY_REVIEW_INTERVAL_MS = Math.max(60_000, Number(process.env.QUALITY_REVIEW_INTERVAL_MS || 5 * 60_000));
+const AUTO_QUALITY_REVIEW_ENABLED = process.env.AUTO_QUALITY_REVIEW_ENABLED === "true";
 
 const sip = new SipEngine({
   host: process.env.SIP_HOST || "",
@@ -692,9 +693,12 @@ app.prepare().then(async () => {
 
     if (urlPath === "/api/quality/overview" && req.method === "GET") {
       const session = verifySessionFromCookieHeader(req.headers.cookie || "");
-      const overview = qualityStore.getOverview({
-        intervalMin: Math.round(QUALITY_REVIEW_INTERVAL_MS / 60_000),
-      });
+      const overview = {
+        autoReviewEnabled: AUTO_QUALITY_REVIEW_ENABLED,
+        ...qualityStore.getOverview({
+          intervalMin: Math.round(QUALITY_REVIEW_INTERVAL_MS / 60_000),
+        }),
+      };
       if (session?.isAdmin) {
         return sendJson(res, 200, overview);
       }
@@ -1132,7 +1136,11 @@ app.prepare().then(async () => {
     console.log(`> BC Call Center ready on http://localhost:${port}`);
   });
 
-  // Autonomous 5-minute call quality & knowledge-gap reviewer
-  setTimeout(() => void executeQualityReview("startup"), 20_000);
-  setInterval(() => void executeQualityReview("interval_5m"), QUALITY_REVIEW_INTERVAL_MS);
+  // Autonomous 5-minute call quality & knowledge-gap reviewer (disabled unless AUTO_QUALITY_REVIEW_ENABLED=true; manual /api/quality/run-now stays active)
+  if (AUTO_QUALITY_REVIEW_ENABLED) {
+    setTimeout(() => void executeQualityReview("startup"), 20_000);
+    setInterval(() => void executeQualityReview("interval_5m"), QUALITY_REVIEW_INTERVAL_MS);
+  } else {
+    console.log("> Auto quality review timer is disabled (manual trigger via /api/quality/run-now)");
+  }
 });
