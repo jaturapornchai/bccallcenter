@@ -557,6 +557,67 @@ def check_real_call_fxl4q_stt_and_intent_routing():
     return name, problems
 
 
+def check_real_call_hdlgs_version_sales_and_apology():
+    """2026-12-17 call 1797472260727-hdlgs (คุณทอม):
+    (1) STT 'บีเซ็กเขา'/'บีเซฟเขา' -> 'BC Ai Account' and 'เวิร์ฉันไร้' -> 'เวอร์ชันอะไร',
+    (2) Latest-version ask maps to sales-overview and sales-feature ask maps to howto-sale-overview (not rpt-sale-so),
+    (3) Long preamble utterance preserves the tail question instead of slicing off the end at [:120],
+    (4) Pure short apology ('โอเคขออภัย', 'ขอโทษทีครับ') skips Brain search to avoid Abstain talk-over."""
+    name = "retrieval: call hdlgs version/sales hints, long-utterance tail, apology guard"
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    wanted = {
+        "_PHONE_INTENT_HINTS", "_normalize_bc_stt_typos", "_expand_phone_intent_queries",
+        "_NON_SEARCH_STRIP_RE", "_CB_INTENT_ONLY_RE", "_REAL_Q_OR_PRODUCT_RE",
+        "_CALL_META_ASK_RE", "_CLOSING_ONLY_RE", "_BOILERPLATE_CTX_RE",
+        "_REPEAT_PREV_ANSWER_RE", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail",
+        "_STANDALONE_TOPIC_RE", "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE",
+        "_CONTINUATION_HINT_RE", "_EXPLICIT_TOPIC_SWITCH_RE",
+        "_stt_ears_diverge", "_extract_recent_topic", "_is_non_search_phone_turn",
+        "_build_phone_fallback_queries",
+    }
+    picked = [n for n in tree.body if defined_names(n) & wanted]
+    ns = {"re": re, "C": type("C", (), {"SCREEN_MARK": "[จอ]", "SILENT_MARK": "[เงียบ]"})}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=picked, type_ignores=[])), str(SOURCE), "exec"), ns)
+    norm = ns["_normalize_bc_stt_typos"]
+    expand = ns["_expand_phone_intent_queries"]
+    is_non = ns["_is_non_search_phone_turn"]
+    build_q = ns["_build_phone_fallback_queries"]
+    problems = []
+
+    v_norm = norm("เออตอนนี้บีเซ็กเขามีเวอร์ชั่นใหม่ล่าสุดเวิร์ฉันไร้เอ่ย")
+    if "BC Ai Account" not in v_norm or "เวอร์ชันอะไร" not in v_norm:
+        problems.append(f"version STT norm failed: {v_norm!r}")
+    if "BC Ai Account" not in norm("เออตอนนี้บีเซฟเขามีเวอร์ชันใหม่ล่าสุด"):
+        problems.append("STT norm missed 'บีเซฟเขา'")
+
+    v_hints = " ".join(expand("เออตอนนี้บีเซ็กเขามีเวอร์ชั่นใหม่ล่าสุดเวิร์ฉันไร้เอ่ย"))
+    if "ภาพรวมจุดเด่น BC Ai Account" not in v_hints:
+        problems.append(f"latest-version ask missed sales-overview hint: {v_hints!r}")
+
+    long_sales_q = "โอเคขออภัย เมื่อกี้มีเสียงหัวเราะดังเข้าไปก็เลยงงนิดหน่อย แต่ว่าอยากจะรู้เกี่ยวกับว่านี้เนี่ยฟีเจอร์เก็ตการขายเนี้ยมีอะไรใหม่น่าสนใจบ้าง"
+    s_hints = expand(long_sales_q)
+    if not s_hints or "ภาพรวมระบบขายสินค้า" not in s_hints[0]:
+        problems.append(f"sales-feature ask missed howto-sale-overview hint: {s_hints!r}")
+    if "ภาพรวมระบบขายสินค้า" in " ".join(expand("อยากดูรายงานการขายแยกสาขา")):
+        problems.append("sales-report ask falsely hijacked by sales-feature hint")
+
+    fb = build_q(long_sales_q, [], [{"role": "user", "content": "ขอบคุณครัฐค่ะ เอาต้อนรถเกิดนะคะ"}])
+    if not fb or "ภาพรวมระบบขายสินค้า" not in fb[0]:
+        problems.append(f"fallback query missed sales hint: {fb!r}")
+    if not any("น่าสนใจบ้าง" in q or "ภาพรวมระบบขายสินค้า" in q for q in fb):
+        problems.append(f"long utterance tail lost: {fb!r}")
+    if len(fb) >= 2 and "น่าสนใจบ้าง" not in fb[1]:
+        problems.append(f"long raw query truncated tail instead of preamble: {fb[1]!r}")
+
+    for apol in ("โอเคขออภัย", "ขออภัยครับ", "ขอโทษทีครับ"):
+        if not is_non(apol, "", []):
+            problems.append(f"pure apology not skipped as non-search: {apol!r}")
+    if is_non(long_sales_q, "", []):
+        problems.append("apology + real sales question falsely skipped as non-search")
+
+    return name, problems
+
+
 LOUD, FAR = -24.0, -40.0  # a caller at the phone; a voice the line or the room keeps far off
 CHECKS = [
     # the caller's first word is one the secretary is saying: no echo on a phone line, so it is the caller
@@ -605,6 +666,7 @@ CHECKS = [
     check_call_center_meta_and_closing_fixes,
     check_public_prompt_no_owner_leak_and_stt_norm,
     check_real_call_fxl4q_stt_and_intent_routing,
+    check_real_call_hdlgs_version_sales_and_apology,
 ]
 
 

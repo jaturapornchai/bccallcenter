@@ -2860,6 +2860,8 @@ _PHONE_INTENT_HINTS = (
     (re.compile(r"(?:ขนส่ง|ขนทรง|เดลิเวอรี|ส่งของ|รถส่ง|จัดส่ง)"), "ระบบบริหารขนส่ง TMS e-POD ใบส่งของ จัดส่งสินค้า"),
     (re.compile(r"(?:(?:สิบ|หลาย|\d+)\s*สาขา|(?:ห้า|ห้าม|หลาย|\d+)\s*บริษัท|นิติบุคคล).*(?:ยูเซอร์|ผู้ใช้งาน|คน|รุ่น|แบบไหน|ราคา|แพ็กเกจ)|(?:หนึ่งร้อย|ร้อย|\d+)\s*(?:ยูเซอร์|ผู้ใช้งาน|คน).*(?:แบบไหน|รุ่น|ราคา|แพ็กเกจ)", re.I), "ตารางราคาซื้อขาด BC Ai Account 3 รุ่น Concurrent Users คิดราคาตามจำนวนคน หลายนิติบุคคล Enterprise"),
     (re.compile(r"(?:โปรแกรมเก่า|โประแก็มเก่า|รุ่นห้าจุดห้า|ห้าจุดห้า|bc\s*5\.?5|บีซี\s*5\.?5|champ|ไว้ท่านเก่า|เวอร์?ชั[น่]น?เก่า|เมอร?ชั[น่]น?เก่า|บ้านเชียง.*เก่า|ย้ายข้อมูล)", re.I), "การย้ายข้อมูลจากโปรแกรมบัญชีเดิม BC 5.5 CHAMP Excel มาเริ่มใช้ BC Ai Account"),
+    (re.compile(r"(?!.*รายงาน)(?:(?:ฟีเจอร์|feature|ระบบ|ฝั่ง).*(?:การขาย|ระบบขาย|ขายสินค้า|ออกบิล).*(?:มีอะไร|ทำอะไร|ใหม่|น่าสนใจ|บ้าง|ยังไง)?|(?:การขาย|ระบบขาย).*(?:มีอะไรใหม่|น่าสนใจ|ทำอะไรได้บ้าง|จุดเด่น))", re.I), "ระบบขาย BC Ai Account ทำอะไรได้บ้าง ภาพรวมระบบขายสินค้า ออกบิลขาย ใบกำกับภาษีขาย"),
+    (re.compile(r"(?:เวอร์ชัน(?:ใหม่)?ล่าสุด|มีเวอร์ชัน(?:ใหม่|อะไร)|เวอร์ชัน(?:ใหม่)?อะไร)", re.I), "ภาพรวมจุดเด่น BC Ai Account และแนวทางเลือกระบบ 3 รุ่น Standard Professional Enterprise 15 ระบบ"),
     (re.compile(r"(?:ทำอะไรได้บ้าง|ฟีเจอร์(?:ของ|อะไร|หลัก|เด่น|ใหม่|เวอร์?ชั[น่]น?ใหม่)|ความสามารถ(?:เบื้องต้น|พื้นฐาน|ทั่วไป|คร่าวๆ|อะไร|ของโปรแกรม|ของระบบ|หลัก)|ช่วยงานอะไรได้บ้าง|เด่นตรงไหน|จุดเด่น(?:อะไร|ของ)|^(?:โปรแกรม)?\s*(?:BC\s*(?:Ai\s*)?Account|บีซี\s*(?:เอไอ\s*)?แอคเคาท์)\s*คืออะไร)", re.I), "ภาพรวมจุดเด่น BC Ai Account คืออะไร 15 ระบบ 3 รุ่น บัญชี สต็อก POS ภาษี"),
     (re.compile(r"(?:โป(?:ร|้)?โม(?:เม)?ชั[น่]น?|โปโมชั[น่]น?|promotion|ซ[ืือ]{1,2}\S*แถ[บม]\S*|ของแถม)", re.I), "โปรโมชันอัตโนมัติ 10 รูปแบบ POS ซื้อครบแถม ซื้อคละชิ้นลดราคา เมนู 2015 กำหนดสูตรโปรโมชั่น"),
     (re.compile(r"(?:เว[็็]?[บป]ไซ[ต์ต]{1,2}|เบอร์.*(?:ติดต่อ|ออฟฟิศ|สำนักงาน|บ้านเชียง)|เบลอออฟฟิศ|อยู่ที่ไหน|ที่ตั้ง.*(?:บริษัท|สำนักงาน|ออฟฟิศ)|เชียงใหม่.*อยู่(?:ที่)?ไหน|บ้านเชียง.*(?:อยู่|เบอร์|ติดต่อ|ออฟฟิศ)|บริษัท.*(?:ทำขึ้นมา|พัฒนา|ผลิต|สร้าง)|ใคร(?:เป็นคน)?(?:ทำ|พัฒนา|สร้าง))", re.I), "ช่องทางติดต่อ เว็บไซต์ เบอร์โทร LINE ที่ตั้งสำนักงานกรุงเทพ เชียงใหม่ บริษัท บ้านเชียงซอฟท์ BC Ai Solution"),
@@ -2890,10 +2892,11 @@ def _normalize_bc_stt_typos(text: str) -> str:
     if not s:
         return ""
     s = re.sub(r"\bVC\b|วิซี|บุชี|บีซี่", "BC", s, flags=re.I)
-    s = re.sub(r"\bBCX\s*(?:เขา|เคาท์|แอคเคาท์)|บีซี\s*เอ็ก(?:ซ์)?\s*(?:เขา|เคาท์)|(?<![A-Za-z])BCouth(?![A-Za-z])", "BC Ai Account ", s, flags=re.I)
+    s = re.sub(r"\bBCX\s*(?:เขา|เคาท์|แอคเคาท์)|บีซี\s*เอ็ก(?:ซ์)?\s*(?:เขา|เคาท์)|บีเซ[็็]?[กคฟ]\s*เขา|(?<![A-Za-z])BCouth(?![A-Za-z])", "BC Ai Account ", s, flags=re.I)
     s = re.sub(r"\bBC\s*Core\s*Center\b|บีซี\s*(?:คอร์|คอน)\s*เซ[็็]?น(?:เตอ|เซอ)ร?์?|บีที\s*คอล\s*เซ[็็]?น(?:เตอ|เซอ)ร?์?|บีพี\s*คอ\s*เซ[็็]?น(?:เตอ|เซอ)ร?์?", "BC Call Center ", s, flags=re.I)
     s = re.sub(r"(?:BC Call Center\s*){2,}", "BC Call Center ", s)
-    s = re.sub(r"เมอร?ชั[น่]น?|เวอร?ชั[น่]น?", "เวอร์ชัน", s)
+    s = re.sub(r"เมอร?์?ชั[น่]น?|เวอร?์?ชั[น่]น?|เวิร์?ฉัน", "เวอร์ชัน", s)
+    s = re.sub(r"เวอร์ชัน\s*ไร้", "เวอร์ชันอะไร", s)
     return re.sub(r" {2,}", " ", s).strip()
 
 
@@ -2959,7 +2962,7 @@ def _is_incomplete_thai_tail(text: str) -> bool:
 
 _STANDALONE_TOPIC_RE = re.compile(
     r"(?:เบอร์โทร|ติดต่อ|เว็บไซต์|เว็ปไซต์|เวบไซต์|ไลน์|ราคา|แพ็กเกจ|สมัคร|สั่งซื้อ|ทดลองใช้|ความสามารถเบื้องต้น|ติดตั้ง|คลาวด์|ออฟฟิศ|เบลอออฟฟิศ|อยู่ที่ไหน|เชียงใหม่|บ้านเชียง|"
-    r"เวอร์ชัน|เวอร์ชั่น|ไว้ท่านเก่า|โปรแกรมเก่า|โประแก็มเก่า|ห้าจุดห้า|รุ่น|ขนส่ง|ขนทรง|ยูเซอร์|ทีมกี่คน|"
+    r"เวอร์ชัน|เวอร์ชั่น|ไว้ท่านเก่า|โปรแกรมเก่า|โประแก็มเก่า|ห้าจุดห้า|รุ่น|การขาย|ระบบขาย|ขนส่ง|ขนทรง|ยูเซอร์|ทีมกี่คน|"
     r"กี่ระบบ|มีระบบอะไรบ้าง|กี่เมนู|กี่หมวด|เก่งกว่า|จุดเด่น|"
     r"มาคุยเรื่อง|เปลี่ยนเรื่อง|ถามเรื่อง|ถ้าเป็นธุรกิจ|ธุรกิจ|ร้านผม|ร้านยาง|รายงานสินค้า|เงินสด|ธนาคาร|คลังสินค้า|คังสินค้า|สต็อก|สต๊อก|โลเคชั่น|"
     r"โป(?:ร|้)?โม(?:เม)?ชั[น่]น?|โปโมชั[น่]น?|promotion|พักบิล|พักบิน|บาร์โค้ด|ต้นทุน|fifo|lifo|fefo|pos|พีโอเอส|สาขา|ส่วนลด|คูปอง|พนักงานโทร|โทรหาผม|ติดต่อกลับ|"
@@ -3135,7 +3138,7 @@ def _is_non_search_phone_turn(
     if not _REAL_Q_OR_PRODUCT_RE.search(s):
         bare_ack = re.sub(
             r"(?:สวัสดี|หวัดดี|ฮัลโหล|ฮัลโห|จาร์วิส|เจาร์วิส|จาวิทย์|จาวิส|ดาวิส(?:ต์)?|ยังอยู่ไหม|อยู่ไหม|ได้ยินไหม|ได้ยินมั้ย|"
-            r"ขอบคุณ(?:มาก)?|เข้าใจ(?:แล้ว)?|รับทราบ|ครับผม|นะครับ|นะคะ|ครับ|ค่ะ|คะ|คับ|ครั[พปฐ]|อืม|อ๋อ|อ้อ|เอ่อ|อ่า|อ่าง|โอเค|ใช่|ได้|นะ|จ้า|จ๊ะ|เลย)",
+            r"ขอบคุณ(?:มาก)?|ขออภัย|ขอโทษ(?:ที)?|เข้าใจ(?:แล้ว)?|รับทราบ|ครับผม|นะครับ|นะคะ|ครับ|ค่ะ|คะ|คับ|ครั[พปฐ]|อืม|อ๋อ|อ้อ|เอ่อ|อ่า|อ่าง|โอเค|ใช่|ได้|นะ|จ้า|จ๊ะ|เลย)",
             " ",
             s,
         )
@@ -3298,23 +3301,25 @@ def _build_phone_fallback_queries(heard: str, alt_heard: list[str], history: lis
     )
     if history and not topic_switched and wants_continuity:
         ctx_anchor = _extract_recent_topic(history)
+    base_q = base[-120:].strip() if len(base) > 120 else base
     queries: list[str] = []
     if short_topic_clarifier and ctx_anchor and ctx_anchor not in base:
-        q_primary = f"{base} {ctx_anchor}".strip()[:120]
+        q_primary = f"{base_q} {ctx_anchor}".strip()[:120]
         queries.append(q_primary)
-        if base[:120] not in queries:
-            queries.append(base[:120])
+        if base_q not in queries:
+            queries.append(base_q)
     else:
-        q_primary = f"{base} {ctx_anchor}".strip()[:120] if ctx_anchor and ctx_anchor not in base else base[:120]
+        q_primary = f"{base_q} {ctx_anchor}".strip()[:120] if ctx_anchor and ctx_anchor not in base else base_q
         queries.append(q_primary)
     # If secondary OpenThai ear heard a different word (e.g. e1="แรงงาน" vs e2="รายงาน"), search it in parallel (~52ms)
     for alt in (alt_heard or ())[:1]:
         a = (alt or "").strip()
         if a and a != base and _stt_ears_diverge(base, [a]):
-            q_alt = f"{a} {ctx_anchor}".strip()[:120] if ctx_anchor and ctx_anchor not in a else a[:120]
+            a_q = a[-120:].strip() if len(a) > 120 else a
+            q_alt = f"{a_q} {ctx_anchor}".strip()[:120] if ctx_anchor and ctx_anchor not in a else a_q
             if q_alt not in queries:
                 queries.append(q_alt)
-    intent_hints = _expand_phone_intent_queries(q_primary) or _expand_phone_intent_queries(base)
+    intent_hints = _expand_phone_intent_queries(base) or _expand_phone_intent_queries(q_primary)
     for hint in intent_hints:
         if hint not in queries:
             queries.append(hint)
