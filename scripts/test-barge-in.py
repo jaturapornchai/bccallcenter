@@ -443,7 +443,7 @@ def check_call_center_meta_and_closing_fixes():
         fixed = norm(raw)
         if "BC Call Center" not in fixed:
             problems.append(f"normalize missed {raw!r} -> {fixed!r}")
-    for phrase in ("BC Core Center คืออะไร", "คุณเป็นใคร", "วางสายเลย", "แต่ไม่มีเวลาคุยแล้ว", "วางสายวางซ้าย", "โอเคเท่านี้ครับขอบคุณครับ"):
+    for phrase in ("BC Core Center คืออะไร", "คุณเป็นใคร", "วางสายเลย", "แต่ไม่มีเวลาคุยแล้ว", "วางสายวางซ้าย", "โอเคเท่านี้ครับขอบคุณครับ", "โอเคครับขอบคุณมากครัม"):
         if not is_non(phrase, "", []):
             problems.append(f"missed non-search: {phrase!r}")
     for real_q in ("โปรแกรม BC Ai Account คืออะไร", "ราคาแพ็กเกจเท่าไหร่"):
@@ -675,6 +675,10 @@ def check_real_call_fh2qh_etax_voice_closing_and_reg():
     use_hints = " ".join(expand("ต้องการรู้วิธีใช้ BC Account"))
     if "7 ขั้นตอน" not in use_hints:
         problems.append(f"'ต้องการรู้วิธีใช้ BC Account' missed start-first-day hint: {use_hints!r}")
+
+    sw_buy_hints = " ".join(expand("ถ้าฉันอยากซื้อซอฟต์แวร์เกี่ยวกับร้านอุปกรณ์ไฟฟ้า"))
+    if "3 รุ่น" not in sw_buy_hints or "@bcaccount" not in sw_buy_hints:
+        problems.append(f"software purchase ask missed pricing/contact hint: {sw_buy_hints!r}")
 
     return name, problems
 
