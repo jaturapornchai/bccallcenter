@@ -443,7 +443,7 @@ def check_call_center_meta_and_closing_fixes():
         fixed = norm(raw)
         if "BC Call Center" not in fixed:
             problems.append(f"normalize missed {raw!r} -> {fixed!r}")
-    for phrase in ("BC Core Center คืออะไร", "คุณเป็นใคร", "วางสายเลย", "แต่ไม่มีเวลาคุยแล้ว", "วางสายวางซ้าย"):
+    for phrase in ("BC Core Center คืออะไร", "คุณเป็นใคร", "วางสายเลย", "แต่ไม่มีเวลาคุยแล้ว", "วางสายวางซ้าย", "โอเคเท่านี้ครับขอบคุณครับ"):
         if not is_non(phrase, "", []):
             problems.append(f"missed non-search: {phrase!r}")
     for real_q in ("โปรแกรม BC Ai Account คืออะไร", "ราคาแพ็กเกจเท่าไหร่"):
