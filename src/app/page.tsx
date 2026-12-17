@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   Activity,
+  AudioLines,
   BarChart3,
   BellOff,
   BellRing,
@@ -13,6 +14,7 @@ import {
   ChevronRight,
   Clock3,
   Coins,
+  Cpu,
   ExternalLink,
   Flame,
   History,
@@ -63,7 +65,7 @@ import {
   stopTicketSpeech,
 } from "@/lib/voice-alert";
 import { languageShortLabel } from "@/types/sip";
-import type { AiVoiceMode, CallHistoryEntry, CallLogEntry, CallerRecord, ConsoleState, CrmState, CrmTicket, SipLine } from "@/types/sip";
+import type { AiVoiceMode, CallHistoryEntry, CallLogEntry, CallerRecord, ConsoleState, CrmState, CrmTicket, SipLine, TtsProvider } from "@/types/sip";
 
 const INITIAL_STATE: ConsoleState = {
   trunk: {
@@ -78,6 +80,15 @@ const INITIAL_STATE: ConsoleState = {
   },
   autoAnswerAi: true,
   aiVoiceMode: "jarvis",
+  ttsProvider: "elevenlabs",
+  ttsSwitching: false,
+  ttsTargetProvider: null,
+  ttsAvailable: {
+    elevenlabs: true,
+    omnivoice: true,
+    omnivoiceLoaded: false,
+    quotaFallbackActive: false,
+  },
   geminiLiveAvailable: false,
   geminiLiveModel: "gemini-4-live",
   jarvisUrl: "http://127.0.0.1:7861",
@@ -598,6 +609,31 @@ export default function ConsolePage() {
     },
     [sendCmd, state.aiVoiceMode, state.geminiLiveAvailable]
   );
+  const handleSwitchTtsProvider = useCallback(
+    (provider: TtsProvider) => {
+      if (state.ttsSwitching) {
+        setToast("กำลังสลับเสียงพูด AI อยู่ รอสักครู่นะครับ");
+        return;
+      }
+      if (provider === "elevenlabs" && state.ttsAvailable?.elevenlabs === false) {
+        setToast("ตอนนี้ใช้ ElevenLabs ไม่ได้ (โควตาหมดหรือยังไม่ได้ตั้งค่า API Key) — ใช้ Local Model แทนได้");
+        return;
+      }
+      if ((state.ttsProvider || "elevenlabs") === provider) return;
+      if (sendCmd({ type: "setTtsProvider", provider })) {
+        if (provider === "omnivoice") {
+          setToast(
+            state.ttsAvailable?.omnivoiceLoaded
+              ? "สลับเสียงพูด AI เป็น Local Model (OmniVoice Thai) แล้ว — ใช้ GPU ในเครื่อง ไม่มีค่าใช้จ่ายต่อนาที"
+              : "กำลังโหลดโมเดล OmniVoice ในเครื่องสักครู่ พอโหลดเสร็จจะพูดด้วยเสียง Local ทันที"
+          );
+        } else {
+          setToast("สลับเสียงพูด AI เป็น ElevenLabs (เสียงบนคลาวด์) แล้ว — มีผลกับประโยคถัดไป");
+        }
+      }
+    },
+    [sendCmd, state.ttsProvider, state.ttsSwitching, state.ttsAvailable]
+  );
   const handleReanalyze = useCallback(
     (phone: string, sessionId: string) => sendCmd({ type: "reanalyze", phone, sessionId }),
     [sendCmd]
@@ -767,6 +803,11 @@ export default function ConsolePage() {
   const trunkOnline = state.trunk.status === "registered" && wsConnected;
   const trunkTone = trunkOnline ? "tone-in" : state.trunk.status === "error" ? "tone-danger" : "tone-held";
   const aiVoiceMode: AiVoiceMode = state.aiVoiceMode === "gemini_live" ? "gemini_live" : "jarvis";
+  const ttsProvider: TtsProvider = state.ttsProvider === "omnivoice" ? "omnivoice" : "elevenlabs";
+  const ttsShortLabel = ttsProvider === "omnivoice" ? "Local OmniVoice" : "ElevenLabs";
+  const ttsSwitching = Boolean(state.ttsSwitching);
+  const ttsTargetProvider: TtsProvider = state.ttsTargetProvider || ttsProvider;
+  const ttsHintForGeminiLive = "เสียงพูดนี้ใช้กับโหมด J.A.R.V.I.S (กดเลือกเตรียมไว้ล่วงหน้าได้)";
   const clock = new Date(nowMs).toLocaleTimeString("th-TH", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
   return (
@@ -794,7 +835,7 @@ export default function ConsolePage() {
                 <span className="cc-chip tone-in font-mono tabular-nums">{formatPhone(state.trunk.user)}</span>
               </div>
               <p className="mt-1.5 text-xs leading-none cc-muted">
-                ศูนย์บัญชาการรับสายอัตโนมัติ {lineCapacityLabel} • {aiVoiceMode === "gemini_live" ? "Gemini Live 4 (Full-Duplex)" : "J.A.R.V.I.S"} + จดจำประวัติการคุยรายเบอร์
+                ศูนย์บัญชาการรับสายอัตโนมัติ {lineCapacityLabel} • {aiVoiceMode === "gemini_live" ? "Gemini Live 4 (Full-Duplex)" : `J.A.R.V.I.S • เสียงพูด ${ttsShortLabel}`} + จดจำประวัติการคุยรายเบอร์
               </p>
             </div>
           </div>
@@ -870,6 +911,17 @@ export default function ConsolePage() {
                     {aiVoiceMode === "gemini_live" ? "โหมดเสียง: Gemini Live 4 • Full-Duplex" : "โหมดเสียง: J.A.R.V.I.S"}
                   </span>
                 </span>
+                <span
+                  className={`cc-chip h-9 rounded-xl px-3 ${ttsProvider === "omnivoice" ? "tone-in" : "tone-ai"}`}
+                  title={
+                    ttsProvider === "omnivoice"
+                      ? "Local Model • OmniVoice Thai บน GPU ในเครื่อง (ไม่มีค่าใช้จ่ายต่อนาที)"
+                      : "ElevenLabs Cloud TTS (คิดค่าใช้จ่ายตามจำนวนตัวอักษร)"
+                  }
+                >
+                  {ttsProvider === "omnivoice" ? <Cpu className="h-3.5 w-3.5" /> : <AudioLines className="h-3.5 w-3.5" />}
+                  <span>{ttsProvider === "omnivoice" ? "เสียงพูด: Local OmniVoice" : "เสียงพูด: ElevenLabs"}</span>
+                </span>
               </>
             ) : (
               <>
@@ -920,6 +972,59 @@ export default function ConsolePage() {
                     <Sparkles className="h-3.5 w-3.5" />
                     <span>Gemini Live 4</span>
                     <span className="cc-chip tone-in h-4 px-1.5 text-[10px]">Full-Duplex</span>
+                  </button>
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label="เลือกเสียงพูด AI"
+                  className={`inline-flex h-9 items-center gap-1 rounded-xl border border-[var(--cc-border)] bg-[var(--cc-inset)] p-1 ${aiVoiceMode === "gemini_live" ? "opacity-70" : ""}`}
+                  title={
+                    aiVoiceMode === "gemini_live"
+                      ? ttsHintForGeminiLive
+                      : "สลับเสียงพูด AI สำหรับประโยคถัดไป"
+                  }
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={ttsProvider === "elevenlabs"}
+                    disabled={state.ttsAvailable?.elevenlabs === false || ttsSwitching}
+                    onClick={() => handleSwitchTtsProvider("elevenlabs")}
+                    className={`cc-btn h-7 px-2.5 text-xs ${ttsProvider === "elevenlabs" ? "cc-btn--tone tone-ai" : "border-transparent bg-transparent"}`}
+                    title={
+                      state.ttsAvailable?.elevenlabs === false
+                        ? "ElevenLabs Cloud TTS — ตอนนี้ใช้ไม่ได้ (โควตาหมดหรือยังไม่ได้ตั้งค่า API Key)"
+                        : aiVoiceMode === "gemini_live"
+                          ? `ElevenLabs Cloud TTS — ${ttsHintForGeminiLive}`
+                          : "ElevenLabs Cloud TTS (เสียงบนคลาวด์ คิดค่าใช้จ่ายตามตัวอักษร)"
+                    }
+                  >
+                    <AudioLines className="h-3.5 w-3.5" />
+                    <span>ElevenLabs</span>
+                    {ttsSwitching && ttsTargetProvider === "elevenlabs" && (
+                      <span className="cc-chip tone-held h-4 px-1.5 text-[10px]">กำลังโหลด...</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={ttsProvider === "omnivoice"}
+                    disabled={ttsSwitching}
+                    onClick={() => handleSwitchTtsProvider("omnivoice")}
+                    className={`cc-btn h-7 px-2.5 text-xs ${ttsProvider === "omnivoice" ? "cc-btn--tone tone-in" : "border-transparent bg-transparent"}`}
+                    title={
+                      aiVoiceMode === "gemini_live"
+                        ? `Local Model • OmniVoice Thai บน GPU ในเครื่อง — ${ttsHintForGeminiLive}`
+                        : "Local Model • OmniVoice Thai บน GPU ในเครื่อง (ไม่มีค่าใช้จ่ายต่อนาที)"
+                    }
+                  >
+                    <Cpu className="h-3.5 w-3.5" />
+                    <span>Local Model</span>
+                    {ttsSwitching && ttsTargetProvider === "omnivoice" ? (
+                      <span className="cc-chip tone-held h-4 px-1.5 text-[10px]">กำลังโหลด...</span>
+                    ) : (
+                      <span className="cc-chip tone-in h-4 px-1.5 text-[10px] font-mono tabular-nums">฿0</span>
+                    )}
                   </button>
                 </div>
               </>
@@ -1203,7 +1308,7 @@ export default function ConsolePage() {
                   <span>SIP UDP :</span>
                   <span className="font-mono tabular-nums">{state.trunk.port}</span>
                   <span>
-                    • {aiVoiceMode === "gemini_live" ? "Gemini Live 4 Full-Duplex" : "WebRTC J.A.R.V.I.S Bridge"} • Call Shield {state.shield?.config?.enabled === false ? "OFF" : "ON"} • CRM Active
+                    • {aiVoiceMode === "gemini_live" ? "Gemini Live 4 Full-Duplex" : `WebRTC J.A.R.V.I.S Bridge • เสียงพูด ${ttsShortLabel}`} • Call Shield {state.shield?.config?.enabled === false ? "OFF" : "ON"} • CRM Active
                   </span>
                 </p>
 

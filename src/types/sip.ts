@@ -15,6 +15,7 @@ export interface LiveCallSignal {
 }
 
 export type AiVoiceMode = "jarvis" | "gemini_live";
+export type TtsProvider = "elevenlabs" | "omnivoice";
 
 export interface SipLine {
   lineId: number;
@@ -336,6 +337,15 @@ export interface ConsoleState {
   trunk: TrunkStatus;
   autoAnswerAi: boolean;
   aiVoiceMode?: AiVoiceMode;
+  ttsProvider?: TtsProvider;
+  ttsSwitching?: boolean;
+  ttsTargetProvider?: TtsProvider | null;
+  ttsAvailable?: {
+    elevenlabs: boolean;
+    omnivoice: boolean;
+    omnivoiceLoaded?: boolean;
+    quotaFallbackActive?: boolean;
+  };
   geminiLiveAvailable?: boolean;
   geminiLiveModel?: string;
   geminiBudget?: GeminiBudgetStatus;

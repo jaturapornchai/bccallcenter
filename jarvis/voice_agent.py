@@ -1155,6 +1155,10 @@ def _load_omnivoice():
     return model, model.create_voice_clone_prompt(ref_audio=C.REF_AUDIO_PATH, ref_text=C.REF_TEXT)
 
 
+_TTS_PROVIDER_LOCK = threading.Lock()
+_CLOUD_TTS_CACHE = {}
+
+
 def load_tts():
     """Prefer configured cloud Streaming TTS (ElevenLabs or Gemini, 0 GPU VRAM);
     otherwise load local OmniVoice Thai on GPU."""
@@ -1167,6 +1171,7 @@ def load_tts():
             cache_dir=C.TTS_CACHE_DIR,
             max_cache_mb=C.TTS_CACHE_MAX_MB,
         )
+        _CLOUD_TTS_CACHE["gemini"] = gm
         log.info(
             "TTS engine: Gemini Streaming (%s, voice=%s, 0 GPU VRAM, disk cache=%s)",
             C.GEMINI_TTS_MODEL, C.GEMINI_TTS_VOICE, C.TTS_CACHE_DIR,
@@ -1183,12 +1188,101 @@ def load_tts():
             max_cache_mb=C.TTS_CACHE_MAX_MB,
             economy_mode=C.ELEVENLABS_ECONOMY_MODE,
         )
+        _CLOUD_TTS_CACHE["elevenlabs"] = el
         log.info(
             "TTS engine: ElevenLabs Streaming (%s, voice=%s, economy=%s, 0 GPU VRAM, disk cache=%s)",
             C.ELEVENLABS_MODEL_ID, C.ELEVENLABS_VOICE_ID, C.ELEVENLABS_ECONOMY_MODE, C.TTS_CACHE_DIR,
         )
         return ("elevenlabs", el)
     return _load_omnivoice()
+
+
+def get_tts_provider_name(engine=None):
+    target = tts if engine is None else engine
+    if isinstance(target, tuple) and target[0] in ("elevenlabs", "gemini"):
+        return target[0]
+    return "omnivoice"
+
+
+def get_tts_status():
+    return {
+        "ok": True,
+        "provider": get_tts_provider_name(),
+        "elevenlabsAvailable": bool(C.ELEVENLABS_API_KEY),
+        "omnivoiceAvailable": True,
+        "omnivoiceLoaded": _LOCAL_TTS["voice"] is not None,
+        "elevenlabsModel": C.ELEVENLABS_MODEL_ID,
+        "omnivoiceModel": C.TTS_MODEL,
+        "quotaFallbackActive": time.monotonic() < _CLOUD_TTS_QUOTA_UNTIL,
+    }
+
+
+def _refresh_fillers_for_provider(expected_provider=None):
+    core_keys = ("hello", "phone_intro", "version_notice", "returning_ask")
+    for k in list(FILLERS.keys()):
+        if k not in core_keys:
+            FILLERS.pop(k, None)
+    if expected_provider is None or get_tts_provider_name() == expected_provider:
+        for k in core_keys:
+            if k in FILLER_TEXT:
+                FILLERS[k] = speak(FILLER_TEXT[k], lang_override="th")
+
+
+def set_tts_provider(provider: str):
+    global tts, _CLOUD_TTS_QUOTA_UNTIL
+    clean = str(provider or "").strip().lower()
+    if clean == "local":
+        clean = "omnivoice"
+    if clean not in ("elevenlabs", "omnivoice", "gemini"):
+        return {"ok": False, "error": f"Unsupported TTS provider: {clean or 'empty'} (use elevenlabs or omnivoice)"}
+
+    with _TTS_PROVIDER_LOCK:
+        prev = get_tts_provider_name()
+        if clean == "elevenlabs":
+            if not C.ELEVENLABS_API_KEY:
+                return {"ok": False, "error": "ELEVENLABS_API_KEY is not configured"}
+            el = _CLOUD_TTS_CACHE.get("elevenlabs")
+            if el is None:
+                el = ElevenLabsTTS(
+                    api_key=C.ELEVENLABS_API_KEY,
+                    voice_id=C.ELEVENLABS_VOICE_ID,
+                    model_id=C.ELEVENLABS_MODEL_ID,
+                    speed=C.ELEVENLABS_SPEED,
+                    cache_dir=C.TTS_CACHE_DIR,
+                    max_cache_mb=C.TTS_CACHE_MAX_MB,
+                    economy_mode=C.ELEVENLABS_ECONOMY_MODE,
+                )
+                _CLOUD_TTS_CACHE["elevenlabs"] = el
+            _CLOUD_TTS_QUOTA_UNTIL = 0.0
+            _CLOUD_TTS_DOWN_CALLS.clear()
+            tts = ("elevenlabs", el)
+        elif clean == "gemini":
+            if not C.GEMINI_API_KEY:
+                return {"ok": False, "error": "GEMINI_API_KEY is not configured"}
+            gm = _CLOUD_TTS_CACHE.get("gemini")
+            if gm is None:
+                gm = GeminiTTS(
+                    api_key=C.GEMINI_API_KEY,
+                    model_id=C.GEMINI_TTS_MODEL,
+                    voice_name=C.GEMINI_TTS_VOICE,
+                    cache_dir=C.TTS_CACHE_DIR,
+                    max_cache_mb=C.TTS_CACHE_MAX_MB,
+                )
+                _CLOUD_TTS_CACHE["gemini"] = gm
+            _CLOUD_TTS_QUOTA_UNTIL = 0.0
+            _CLOUD_TTS_DOWN_CALLS.clear()
+            tts = ("gemini", gm)
+        else:
+            local = _local_tts_voice()
+            if local is None:
+                return {"ok": False, "error": "Local OmniVoice model failed to load"}
+            _CLOUD_TTS_DOWN_CALLS.clear()
+            tts = local
+
+        if prev != clean:
+            _refresh_fillers_for_provider(clean)
+            log.info("TTS provider switched: %s -> %s", prev, get_tts_provider_name())
+        return {**get_tts_status(), "switched": prev != clean}
 
 
 TTS_LOCK = threading.Lock()  # ponytail: one TTS phrase at a time for every caller; a second model if callers queue
@@ -1313,17 +1407,18 @@ def _omnivoice_speak(model, voice, norm, lang):
 
 def speak(text, lang_override=None, emotion="friendly"):
     global _CLOUD_TTS_QUOTA_UNTIL
+    active_tts = tts
     cid = call_id() if "call_id" in globals() else ""
     lang = lang_override or CALL_LANG.get(cid) or "th"
     norm = _prepare_tts_text(text, lang)
     if not norm:
         return _tts_silence()
-    if not (isinstance(tts, tuple) and tts[0] in ("elevenlabs", "gemini")):
-        out = _omnivoice_speak(*tts, norm, lang)
+    if not (isinstance(active_tts, tuple) and active_tts[0] in ("elevenlabs", "gemini")):
+        out = _omnivoice_speak(*active_tts, norm, lang)
         return out if out is not None else _tts_silence()
     quota_down = time.monotonic() < _CLOUD_TTS_QUOTA_UNTIL
     if cid not in _CLOUD_TTS_DOWN_CALLS and not quota_down:
-        cloud_tts = tts[1]
+        cloud_tts = active_tts[1]
         try:
             arr = cloud_tts.synthesize_pcm24k(norm, lang=lang, emotion=emotion).reshape(-1)
             return level(arr).reshape(1, -1) if arr.size else _tts_silence()
@@ -1331,9 +1426,9 @@ def speak(text, lang_override=None, emotion="friendly"):
             err_s = str(exc)
             if _QUOTA_ERR_RE.search(err_s):
                 _CLOUD_TTS_QUOTA_UNTIL = time.monotonic() + 1800.0
-                log.warning("%s quota exhausted (%s); switching to local OmniVoice for 30m", tts[0], err_s[:160])
+                log.warning("%s quota exhausted (%s); switching to local OmniVoice for 30m", active_tts[0], err_s[:160])
             else:
-                log.exception("%s synthesize failed; falling back to the local voice", tts[0])
+                log.exception("%s synthesize failed; falling back to the local voice", active_tts[0])
             if cid:
                 if len(_CLOUD_TTS_DOWN_CALLS) > 256:  # ids of finished calls are never removed one by one
                     _CLOUD_TTS_DOWN_CALLS.clear()
@@ -4374,7 +4469,7 @@ def greet(*_, public=False):
                 del hist_g[: -2 * C.HISTORY_TURNS]
                 save_session(sid_g, hist_g)
                 CALL_GREET_SENT_AT[cid] = time.monotonic()
-                yield bot_out(FILLER_TEXT["hello"], FILLERS["hello"], lead=0.12)
+                yield bot_out(FILLER_TEXT["hello"], _filler_or_speak("hello", FILLER_TEXT["hello"], "th"), lead=0.12)
                 yield bot_out(name_greet, speak(name_greet, lang_override="th", emotion="upbeat"), lead=0.06)
                 yield bot_out(FILLER_TEXT["version_notice"], _filler_or_speak("version_notice", FILLER_TEXT["version_notice"], "th"), lead=0.08)
                 yield bot_out(FILLER_TEXT["returning_ask"], _filler_or_speak("returning_ask", FILLER_TEXT["returning_ask"], "th"), lead=0.08)
@@ -4388,7 +4483,7 @@ def greet(*_, public=False):
                 del hist_g[: -2 * C.HISTORY_TURNS]
                 save_session(sid_g, hist_g)
                 CALL_GREET_SENT_AT[cid] = time.monotonic()
-                yield bot_out(FILLER_TEXT["hello"], FILLERS["hello"], lead=0.12)
+                yield bot_out(FILLER_TEXT["hello"], _filler_or_speak("hello", FILLER_TEXT["hello"], "th"), lead=0.12)
                 yield bot_out(FILLER_TEXT["version_notice"], _filler_or_speak("version_notice", FILLER_TEXT["version_notice"], "th"), lead=0.08)
                 yield bot_out(FILLER_TEXT["returning_ask"], _filler_or_speak("returning_ask", FILLER_TEXT["returning_ask"], "th"), lead=0.08)
                 yield AdditionalOutputs({"kind": "done"})
@@ -4397,12 +4492,12 @@ def greet(*_, public=False):
             del hist_g[: -2 * C.HISTORY_TURNS]
             save_session(sid_g, hist_g)
             CALL_GREET_SENT_AT[cid] = time.monotonic()
-            yield bot_out(FILLER_TEXT["hello"], FILLERS["hello"], lead=0.18)
-            yield bot_out(FILLER_TEXT["phone_intro"], FILLERS["phone_intro"], lead=0.12)
+            yield bot_out(FILLER_TEXT["hello"], _filler_or_speak("hello", FILLER_TEXT["hello"], "th"), lead=0.18)
+            yield bot_out(FILLER_TEXT["phone_intro"], _filler_or_speak("phone_intro", FILLER_TEXT["phone_intro"], "th"), lead=0.12)
             yield AdditionalOutputs({"kind": "done"})
             return
 
-    yield bot_out(FILLER_TEXT["hello"], FILLERS["hello"], lead=0.25)
+    yield bot_out(FILLER_TEXT["hello"], _filler_or_speak("hello", FILLER_TEXT["hello"], "th"), lead=0.25)
     back = "ผู้โทรคนนี้เคยคุยกันแล้ว ทักต่อแบบคนคุ้นเคยตามเรื่องก่อนหน้าได้เลย " if session(public)[1] else ""
     note = (f"{CALL_START} พูดว่า{FILLER_TEXT['hello']}ไปแล้ว ห้ามทักซ้ำ "
             f"แนะนำตัวสั้นๆ ว่าผมคือเจาร์วิส ผู้ช่วยเอไออัตโนมัติของบีซีคอลเซ็นเตอร์ คุยได้ทุกภาษา ตอนนี้เวอร์ชันล่าสุดคือบีซีเอไอแอคเคาท์ ถามเจาร์วิสได้ทันทีทุกเรื่อง ส่วนถ้าใช้บีซีแอคเคาท์เวอร์ชันเก่าฝากเบอร์โทรกลับไว้ในระบบได้ "
@@ -5067,8 +5162,22 @@ def make_app(stream, public=False):
 
     @app.get("/cache/stats")  # inspect local TTS & DeepSeek QA cache savings
     def cache_stats():
-        tts_stats = tts[1].stats() if isinstance(tts, tuple) and tts[0] in ("elevenlabs", "gemini") else {"enabled": False}
-        return {"tts": tts_stats, "qa": QA_CACHE.stats()}
+        active_tts = tts
+        tts_stats = active_tts[1].stats() if isinstance(active_tts, tuple) and active_tts[0] in ("elevenlabs", "gemini") else {"enabled": False}
+        return {"tts": tts_stats, "provider": get_tts_provider_name(active_tts), "qa": QA_CACHE.stats()}
+
+    @app.get("/tts/provider")
+    def api_get_tts_provider():
+        return get_tts_status()
+
+    @app.post("/tts/provider")
+    async def api_set_tts_provider(body: dict):
+        if public:
+            return JSONResponse({"ok": False, "error": "admin only"}, status_code=403)
+        res = await asyncio.to_thread(set_tts_provider, body.get("provider"))
+        if not res.get("ok"):
+            return JSONResponse(res, status_code=400)
+        return res
 
     @app.get("/teach")  # list admin-taught & cached FAQ entries
     def list_taught(taught_only: bool = False):

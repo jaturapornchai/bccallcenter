@@ -201,6 +201,7 @@ app.prepare().then(async () => {
         activeCalls,
         trunkStatus: sip.trunk?.status || "unknown",
         aiVoiceMode: sip.aiVoiceMode,
+        ttsProvider: sip.ttsProvider,
         postCallQaMode: sip.postCallQaMode,
         shieldEnabled: Boolean(sip.shield?.config?.enabled),
         shieldBlockedCount: sip.shield?.blocked?.size || 0,
@@ -1020,6 +1021,16 @@ app.prepare().then(async () => {
             } else {
               const modeName = res.mode === "gemini_live" ? "Gemini Live 4 (Full-Duplex)" : "J.A.R.V.I.S (Local STT + DeepSeek)";
               broadcastToOtherAdmins(ws, `${actor}สลับโหมดเสียง AI เป็น ${modeName}`);
+            }
+            break;
+          }
+          case "setTtsProvider": {
+            const res = await sip.setTtsProvider(msg.provider);
+            if (!res.ok) {
+              ws.send(JSON.stringify({ type: "error", message: res.error }));
+            } else {
+              const ttsName = res.provider === "omnivoice" ? "Local Model (OmniVoice Thai)" : "ElevenLabs (Cloud TTS)";
+              broadcastToOtherAdmins(ws, `${actor}สลับเสียงพูด J.A.R.V.I.S เป็น ${ttsName}`);
             }
             break;
           }
