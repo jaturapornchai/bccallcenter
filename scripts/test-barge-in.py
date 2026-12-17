@@ -618,6 +618,67 @@ def check_real_call_hdlgs_version_sales_and_apology():
     return name, problems
 
 
+def check_real_call_fh2qh_etax_voice_closing_and_reg():
+    """2026-12-17 call 1797477144903-fh2qh:
+    (1) STT 'เสี่ยงผู้หญิง' -> 'เสียงผู้หญิง' and 'วางขายได้เลยครับ' -> closing 'วางสายได้เลยครับ',
+    (2) 'ต้องการทราบวิธีการใช้ระบบอีแท็ก' switches topic cleanly (no signup ctx pollution) and hits e-Tax hint,
+    (3) 'โปรแกรม สามารถออก ใบกำกับภาษีในระบบอีแท็กได้หรือไม่' hits sys-etax-invoice hint (not 5017/1004 fallback),
+    (4) 'ต้องการทราบการลงทะเบียนใช้โปรแกรมก่อน' matches demo/trial/contact hint, and 'ต้องการรู้วิธีใช้ BC Account' hits start-first-day."""
+    name = "retrieval: call fh2qh e-Tax topic switch, voice-gender typo, hangup norm, reg/usage routing"
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    wanted = {
+        "_PHONE_INTENT_HINTS", "_normalize_bc_stt_typos", "_expand_phone_intent_queries",
+        "_NON_SEARCH_STRIP_RE", "_CB_INTENT_ONLY_RE", "_REAL_Q_OR_PRODUCT_RE",
+        "_CALL_META_ASK_RE", "_CLOSING_ONLY_RE", "_BOILERPLATE_CTX_RE",
+        "_REPEAT_PREV_ANSWER_RE", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail",
+        "_STANDALONE_TOPIC_RE", "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE",
+        "_CONTINUATION_HINT_RE", "_EXPLICIT_TOPIC_SWITCH_RE", "_is_explicit_topic_switch",
+        "_stt_ears_diverge", "_extract_recent_topic", "_is_non_search_phone_turn",
+        "_build_phone_fallback_queries",
+    }
+    picked = [n for n in tree.body if defined_names(n) & wanted]
+    ns = {"re": re, "C": type("C", (), {"SCREEN_MARK": "[จอ]", "SILENT_MARK": "[เงียบ]"})}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=picked, type_ignores=[])), str(SOURCE), "exec"), ns)
+    norm = ns["_normalize_bc_stt_typos"]
+    expand = ns["_expand_phone_intent_queries"]
+    is_non = ns["_is_non_search_phone_turn"]
+    is_switch = ns["_is_explicit_topic_switch"]
+    build_q = ns["_build_phone_fallback_queries"]
+    problems = []
+
+    v_fix = norm("ขอเปลี่ยนเสียงของคุณเป็นเสี่ยงผู้หญิงได้ไหมครับ")
+    if "เสียงผู้หญิง" not in v_fix or not is_non(v_fix, "", []):
+        problems.append(f"voice-gender typo not normalized/skipped: {v_fix!r}")
+
+    close_fix = norm("โอเคครับอย่างนั้นขอบคุณมากวางขายได้เลยครับ")
+    if "วางสาย" not in close_fix or not is_non(close_fix, "", []):
+        problems.append(f"hangup STT 'วางขายได้เลยครับ' not normalized/skipped: {close_fix!r}")
+
+    if not is_switch("ต้องการทราบวิธีการใช้ระบบอีแท็ก"):
+        problems.append("'ต้องการทราบวิธีการใช้ระบบอีแท็ก' not detected as topic switch")
+    etax_fb = build_q(
+        "ต้องการทราบวิธีการใช้ระบบอีแท็ก",
+        [],
+        [{"role": "user", "content": "ต้องการทราบการลงทะเบียนใช้โปรแกรมก่อน"}],
+    )
+    if not etax_fb or "e-Tax" not in etax_fb[0] or any("ลงทะเบียน" in q for q in etax_fb):
+        problems.append(f"e-Tax query polluted or missing e-Tax hint: {etax_fb!r}")
+
+    etax_issue_hints = " ".join(expand("โปรแกรม สามารถออก ใบกำกับภาษีในระบบอีแท็กได้หรือไม่"))
+    if "4017" not in etax_issue_hints or "ETDA" not in etax_issue_hints:
+        problems.append(f"e-Tax issue ask missed sys-etax hint: {etax_issue_hints!r}")
+
+    reg_hints = " ".join(expand("ต้องการทราบการลงทะเบียนใช้โปรแกรมก่อน"))
+    if "Demo" not in reg_hints or "@bcaccount" not in reg_hints:
+        problems.append(f"registration ask missed demo/contact hint: {reg_hints!r}")
+
+    use_hints = " ".join(expand("ต้องการรู้วิธีใช้ BC Account"))
+    if "7 ขั้นตอน" not in use_hints:
+        problems.append(f"'ต้องการรู้วิธีใช้ BC Account' missed start-first-day hint: {use_hints!r}")
+
+    return name, problems
+
+
 LOUD, FAR = -24.0, -40.0  # a caller at the phone; a voice the line or the room keeps far off
 CHECKS = [
     # the caller's first word is one the secretary is saying: no echo on a phone line, so it is the caller
@@ -667,6 +728,7 @@ CHECKS = [
     check_public_prompt_no_owner_leak_and_stt_norm,
     check_real_call_fxl4q_stt_and_intent_routing,
     check_real_call_hdlgs_version_sales_and_apology,
+    check_real_call_fh2qh_etax_voice_closing_and_reg,
 ]
 
 
