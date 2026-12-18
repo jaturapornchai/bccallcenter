@@ -990,8 +990,18 @@ def until_screen(tokens, screen):
     yield buf
 
 
+_FOREIGN_SLIP_RE = re.compile(r"\bf[óo]rmula\b", re.I)
+
+
+def _sanitize_thai_reply_text(text: str) -> str:
+    """Replace stray accented/foreign slips (e.g. Spanish 'fórmula') in Thai speech without altering English acronyms."""
+    s = _FOREIGN_SLIP_RE.sub("สูตร", str(text or ""))
+    s = re.sub(r"[\u00C0-\u024F]", "", s)
+    return re.sub(r" {2,}", " ", s).strip()
+
+
 def clean(text):
-    out = re.sub(r"\s+", " ", JUNK.sub("", text)).strip()
+    out = _sanitize_thai_reply_text(re.sub(r"\s+", " ", JUNK.sub("", text)).strip())
     return out if SPEAKABLE_RE.search(out) else ""
 
 
@@ -2455,6 +2465,7 @@ def dsml_calls(markup):
 _COMPLEX_THINK_RE = re.compile(
     r"(?:ถ้า(?:เป็น|เกิด|อยาก|จะ|มี|ลูกค้า|ซื้อ|ขาย|\d|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ)|"
     r"กรณี(?:ที่)?|สมมติ|เปรียบเทียบ|ต่างกัน(?:ยังไง|อย่างไร)|อันไหนดีกว่า|เลือกแบบไหน|"
+    r"เตือน|แจ้งเตือน|แสดงผล|รองรับไหม|ทำได้ไหม|"
     r"คำนวณ(?:ยังไง|อย่างไร)|ตั้ง(?:เป็น|ค่า|สูตร).*(?:ยังไง|อย่างไร)|ทำยังไง|วิธีตั้ง|เงื่อนไข)"
 )
 
@@ -2464,10 +2475,11 @@ def _should_use_think_mode(
     history: list[dict] | None = None,
     *,
     multi_pass: bool = False,
+    multi_angle: bool = False,
     abstained: bool = False,
     used_nearby: bool = False,
 ) -> bool:
-    """Activate DeepSeek adaptive Think Mode only for complex, comparative, conditional, or fallback turns."""
+    """Activate DeepSeek adaptive Think Mode only for complex, comparative, conditional, multi-angle, or fallback turns."""
     if not getattr(C, "DEEPSEEK_THINK_ENABLED", True):
         return False
     if "deepseek" not in (getattr(C, "DEEPSEEK_MODEL", "") or "").lower():
@@ -2475,7 +2487,7 @@ def _should_use_think_mode(
     s = (heard or "").strip()
     if not s or FAST_CHAT.match(s):
         return False
-    return bool(multi_pass or abstained or used_nearby or _COMPLEX_THINK_RE.search(s))
+    return bool(multi_pass or multi_angle or abstained or used_nearby or _COMPLEX_THINK_RE.search(s))
 
 
 def deepseek_tokens(
@@ -2974,7 +2986,7 @@ def worker_chat(messages, tools):
 # ลุงจืด 2026-11-08 "ต้องจัดคำถามให้เหมาะก่อนค้นหา เพราะบางครั้งก็สะกดผิด หรือคนถามสับสน": the caller's raw words found
 # little (STT wrote FIFO as "ไฟโฟ"; "การคำนวณต้นทุนล่ะ" glued to the question before it found depreciation notes)
 # first wording (2026-11-08 check) dragged the last topic into a new question and added terms not asked (FIFO to a lot question)
-SEARCH_ASK = (f"{C.EXPERT}วิเคราะห์คำถามและภาพรวมบทสนทนาของลูกค้า แล้วเขียนคำค้นให้เหมาะกับคลังสมอง BC (ตัดคำไทย + pgvector) บรรทัดแรกเป็นคำค้น 2-8 คำ (ถ้าโจทย์มีหลายแง่มุม เช่น บอกจำนวนสาขา บริษัท และจำนวนผู้ใช้พร้อมกัน ให้คั่นมุมค้นเพิ่มด้วย ; เช่น ตารางราคาแพ็กเกจ 4 รุ่น Concurrent Users 51-100 คน Enterprise ; หลายสาขา หลายนิติบุคคล การเลือกรุ่น) ไม่ต้องอธิบาย "
+SEARCH_ASK = (f"{C.EXPERT}วิเคราะห์คำถามและภาพรวมบทสนทนาของลูกค้า แล้วเขียนคำค้นให้เหมาะกับคลังสมอง BC (ตัดคำไทย + pgvector) บรรทัดแรกเป็นคำค้น 2-8 คำ (ถ้าโจทย์มีหลายแง่มุม เช่น 8 แถม 2 จะมีเตือนมั้ย หรือบอกจำนวนสาขา บริษัท และจำนวนผู้ใช้พร้อมกัน ให้แยกค้นหลายมุมคั่นด้วย ; เช่น โปรโมชันอัตโนมัติ ซื้อครบแถม POS 2015 2026 ; เสียงแจ้งเตือน แสดงผลหน้าจอ POS แคชเชียร์ หรือ ตารางราคาแพ็กเกจ 4 รุ่น Concurrent Users 51-100 คน Enterprise ; หลายสาขา หลายนิติบุคคล การเลือกรุ่น) ไม่ต้องอธิบาย "
               "ดูภาพรวมและบริบทที่คุยต่อเนื่องเสมอ แปลงภาษาพูดและคำเพี้ยนเสียงให้เป็นคำมาตรฐานของสมอง BC ทันที (เช่น โปโมชั่น/โป้โมเมชั่น/นัดสโนมัติ -> โปรโมชันอัตโนมัติ 10 รูปแบบ POS เมนู 2015 ; บ้านเชียงเก่า/รุ่นห้าจุดห้า/โปรแกรมเก่า -> การย้ายข้อมูล BC 5.5 CHAMP มา BC Ai Account ; เบลอออฟฟิศ/เว็บไซต์/เชียงใหม่อยู่ไหน -> ช่องทางติดต่อ เว็บไซต์ เบอร์โทร สำนักงานกรุงเทพ เชียงใหม่ บริษัท บ้านเชียงซอฟท์ ; แรงงานอยู่ไหน -> รายงานจัดซื้อ อยู่เมนูไหน ; ไฟโฟ -> FIFO, พีโอเอส -> POS, หลอด/รถ -> LOT ล็อต) คำทับศัพท์ใส่ทั้งไทยและอังกฤษ "
               "ถ้าคำพูดล่าสุดยังถามต่อในเรื่องเดิมหรือพูดคำสั้นๆ (เช่น \"FIFO?\", \"แล้วยกเลิกล่ะ\", \"มันทำงานยังไง\", \"ที่เชียงใหม่อยู่ไหน\") ให้คงหัวข้อเรื่องที่กำลังคุยอยู่ไว้ในคำค้นด้วย "
               "ถ้าเปลี่ยนไปถามระบบหรือเรื่องอื่นชัดเจน ใช้เรื่องใหม่อย่างเดียว ห้ามเอาเรื่องก่อนมาปน และห้ามใส่คำอื่นที่ผู้โทรไม่ได้พูดถึง "
@@ -3079,6 +3091,15 @@ def _normalize_bc_stt_typos(text: str) -> str:
     return re.sub(r" {2,}", " ", s).strip()
 
 
+_ASPECT_ANGLE_RULES = (
+    (re.compile(r"(?:เตือน|แจ้งเตือน|เสียงเตือน|แสดงผล|ขึ้นหน้าจอ|ขึ้นบอก|ป๊อปอัป|pop.?up)", re.I), "เสียงแจ้งเตือน ตั้งค่าเริ่มต้น POS หน้าจอแสดงผลลูกค้า แจ้งเตือนเงื่อนไข 1001"),
+    (re.compile(r"(?:ต้นทุน|สต[็๊อ]?[กค]|ติดลบ|ลงบัญชี|คำนวณใหม่)"), "ต้นทุนสต็อก คำนวณยอดสต็อกใหม่ 2050 ผลกระทบต้นทุน ลงบัญชี"),
+    (re.compile(r"(?:ใบกำกับ|ภาษี|vat|ลดหนี้|เพิ่มหนี้|หัก\s*ณ\s*ที่จ่าย|e-?tax)", re.I), "ใบกำกับภาษี 4013 ใบลดหนี้ 4014 ภาษีขาย VAT e-Tax 4017"),
+    (re.compile(r"(?:ยิง|สแกน|บาร์โค้ด|แคชเชียร์|หน้าร้าน|เครื่องพิมพ์|ลิ้นชัก|พักบิล)"), "สแกนขาย POS หน้าร้าน แคชเชียร์ จอลูกค้าใบที่ 2 พักบิล"),
+    (re.compile(r"(?:หลายสาขา|ข้ามสาขา|คลังสินค้า|กำหนดสิทธิ์|ออฟไลน์|คลาวด์|เซิร์ฟเวอร์)"), "ตั้งค่าสาขา 1007 หลายสาขา กำหนดสิทธิ์ ซิงก์ออฟไลน์ POS"),
+)
+
+
 def _expand_phone_intent_queries(heard: str) -> list[str]:
     """0ms regex intent expander mapping conversational phrasings to canonical BC Brain search keywords."""
     s = _normalize_bc_stt_typos(heard)
@@ -3093,6 +3114,41 @@ def _expand_phone_intent_queries(heard: str) -> list[str]:
         if pattern.search(target_s) and expanded not in hints:
             hints.append(expanded)
     return hints[:2]
+
+
+def _decompose_multi_angle_queries(heard: str, ctx_topic: str = "") -> list[str]:
+    """Decompose a conversational question into distinct orthogonal search angles (promo + alerts, costing + recalc, etc.)."""
+    s = _normalize_bc_stt_typos(heard)
+    if not s:
+        return []
+    ctx = _normalize_bc_stt_typos(ctx_topic)
+    use_ctx = bool(ctx and not _is_explicit_topic_switch(s))
+    combined = f"{s} {ctx}".strip() if use_ctx else s
+
+    angles: list[str] = []
+    for h in _expand_phone_intent_queries(s):
+        if h not in angles:
+            angles.append(h)
+    if use_ctx:
+        for h in _expand_phone_intent_queries(combined):
+            if h not in angles:
+                angles.append(h)
+
+    for pat, aspect_q in _ASPECT_ANGLE_RULES:
+        if pat.search(s) and aspect_q not in angles:
+            # Avoid duplicating the exact same primary theme when only one aspect is asked
+            first_tok = aspect_q.split()[0]
+            if not any(first_tok in existing and len(angles) == 1 and pat.pattern.startswith("(?:ใบกำกับ") for existing in angles):
+                angles.append(aspect_q)
+
+    # Single-aspect direct question stays lean
+    if len(angles) == 1 and not any(pat.search(s) for pat, _ in _ASPECT_ANGLE_RULES):
+        return angles[:1]
+
+    raw_q = combined if (use_ctx and len(s) <= 44) else s
+    if len(angles) < 4 and raw_q and raw_q not in angles:
+        angles.append(raw_q[:160])
+    return angles[:4]
 
 
 def _needs_search_planner(heard: str, alt_heard: list[str], history: list[dict]) -> bool:
@@ -3121,9 +3177,20 @@ def words_ask(history, heard, alt_heard=None):
 
 
 _INCOMPLETE_TAIL_RE = re.compile(
-    r"(?:อยากจะรู้ว่า|อยากรู้ว่า|หมายถึงว่า|แต่ว่า|หรือว่า|ถ้าเกิด|พอดี|เพราะว่า|ถ้ามี|ถ้าเป็น|แล้วถ้า|ว่าอย่างเช่น|อย่างเช่น|"
+    r"(?:อยากจะรู้ว่า|อยากรู้ว่า|หมายถึงว่า|แต่ว่า|หรือว่า|ถ้าเกิด|พอดี|เพราะว่า|ถ้ามี|ถ้าเป็น|แล้วถ้า|"
+    r"มีระบบ|ถ้าเรา|ถ้าสมมติ|คือว่า|แล้วสมมติ|ไม่ทราบว่า|ว่าอย่างเช่น|อย่างเช่น|"
     r"ว่า|แล้ว|ที่|และ|กับ|ถ้า|คือ|แต่|หรือ|เป็น|จะ|ก็|แบบ|รูปแบบ|ซึ่ง|เรื่อง|ของ|ใน|จาก|เพื่อ|เนี่ย|น่ะ|เช่น|เอ่อ|อ่า)[\s.!?…]*$"
 )
+
+_DANGLING_FRAGMENT_RE = re.compile(
+    r"^(?:(?:แล้ว)?ถ้า(?:เกิด|เป็น|มี|เรา|สมมติ)?|แต่ว่า|หรือว่า|คือว่า|หมายถึง|เอ่อ|อ่า|ส่วนเรื่อง)[\s.!?…]*$"
+)
+
+
+def _is_dangling_fragment_turn(heard: str) -> bool:
+    """True when VAD caught only a tiny incomplete opener (e.g. 'แล้วถ้า') with no real question yet."""
+    s = (heard or "").strip()
+    return bool(s and len(s) <= 14 and _DANGLING_FRAGMENT_RE.fullmatch(s))
 
 
 def _is_incomplete_thai_tail(text: str) -> bool:
@@ -3951,6 +4018,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         read, query = False, ""
         used_nearby_only = False
         multi_pass_used = False
+        multi_angle_used = False
         abstained = False
         if "web_search" in tools and LATEST_ASK.search(heard):  # changes daily: only a fresh search may answer it
             if on_phone() and (wait := _pick_wait_filler(active_lang)):
@@ -3960,6 +4028,14 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             pass
         elif heard and on_phone() and re.search(r"(?:วันที่(?:เท่าไหร่|ไหร่|อะไร)|วันอะไร|กี่โมง)", heard) and not _REAL_Q_OR_PRODUCT_RE.search(heard):
             pass  # pure date/time question already supplied by clock_note(): skip brain search & avoid dragging previous topic
+        elif heard and on_phone() and _is_dangling_fragment_turn(heard):
+            cue = "ครับ ว่ายังไงต่อครับ"
+            said.append(cue)
+            turn["voiced"] = True
+            answered = True
+            yield from stream_bot_out(cue, lead=0.05)
+            yield AdditionalOutputs({"kind": "done"})
+            return
         elif heard and on_phone() and _is_non_search_phone_turn(heard, detected_name, history, name_corrected=name_corrected, current_name=c_name):
             pass  # name intro/repeat, bare ack, caller-meta question, closing, or pure callback/voice-gender request: 0ms wait filler / 0 MCP call
         elif heard and on_phone() and _is_repeat_request_phone_turn(heard, history):
@@ -3981,6 +4057,9 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             turn["ask"] = f"ขอถามให้ชัดก่อนครับ จะเปลี่ยนไปคุยเรื่อง{new} หรือยังคุยเรื่อง{topic}ต่อครับ"
         elif heard:  # Auto Swarm: fan out multi-angle BC brain + local docs searches in parallel, then read top notes in parallel
             phone_mode = on_phone()
+            ctx_topic = _extract_recent_topic(history)
+            topic_switched = _is_explicit_topic_switch(heard)
+            decomposed = _decompose_multi_angle_queries(heard, "" if topic_switched else ctx_topic)
             if phone_mode:
                 # Play instant pre-rendered "please hold" cue (0ms) so the caller immediately knows the line is live
                 # while search planner / quick_answer + DeepSeek + TTS run behind the filler audio!
@@ -3994,11 +4073,14 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                     planned_q, _ = search_words(history, heard, alt_heard=alt_heard, allow_sync=False)
                     if planned_q:
                         log.info("SEARCH-PLANNER: %s -> %s", masked(heard), masked(planned_q))
-                        qs = list(dict.fromkeys([planned_q, *_expand_phone_intent_queries(heard)]))[:2]
+                        planned_parts = [p.strip() for p in re.split(r"[;|]", planned_q) if p.strip()]
+                        qs = list(dict.fromkeys([*planned_parts, *decomposed]))[:4]
                     else:
-                        qs = _build_phone_fallback_queries(heard, alt_heard, history)
+                        fb_qs = _build_phone_fallback_queries(heard, alt_heard, history)
+                        qs = list(dict.fromkeys([*decomposed, *fb_qs]))[:4]
                 else:
-                    qs = _build_phone_fallback_queries(heard, [], history) or [heard]
+                    fb_qs = _build_phone_fallback_queries(heard, [], history) or [heard]
+                    qs = list(dict.fromkeys([*decomposed, *fb_qs]))[:4]
             else:
                 did_planner = True
                 wording = search_words(history, heard) if not stay_topic else (heard, None)
@@ -4006,7 +4088,8 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             query = " | ".join(qs)
             sql_ctx = " SQL" if history and "```sql" in history[-1]["content"].lower() else ""
             zone = brain_audience(public, f"{heard} {query}{sql_ctx}")  # customer lines stay in "user" zone; owner dev stays "dev"
-            unique_qs = list(dict.fromkeys((LONG_NUMBER.sub("", q).strip() or q.strip()) for q in qs if q and q.strip()))[:5]
+            unique_qs = list(dict.fromkeys((LONG_NUMBER.sub("", q).strip() or q.strip()) for q in qs if q and q.strip()))[:4]
+            multi_angle_used = len(decomposed) >= 2 and len(unique_qs) >= 2
             clean_q0 = unique_qs[0] if unique_qs else ""
             if "quick_answer" in tools and unique_qs:
                 if phone_mode and len(unique_qs) >= 2 and "batch_ask" in tools:
@@ -4015,7 +4098,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                         "questions": unique_qs,
                         **zone,
                         "mode": "ultra",
-                        "max_chars_per_answer": 1400,
+                        "max_chars_per_answer": 1100 if len(unique_qs) >= 3 else 1400,
                         "include_media": False,
                     })]
                 else:
@@ -4203,7 +4286,16 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                     CALL_LAST_SLUGS[cid] = (now_m, pinned_slugs)
             topic_pin_hint = _build_topic_pin_hint(heard, history)
             target_cue = _build_answer_target_cue(heard) if phone_mode else ""
-            prefix_hints = "\n".join(x for x in (target_cue, topic_pin_hint) if x)
+            synth_cue = (
+                "คำถามนี้แยกค้นหลายมุมพร้อมกันด้านบนแล้ว ให้ประมวลผลรวมทุกมุมเป็นคำตอบเดียวที่ตรงประเด็น ระบุชัดว่าส่วนไหนทำได้จริงและส่วนไหนไม่มีข้อมูลยืนยัน ห้ามเดาเพิ่ม"
+                if phone_mode and multi_angle_used else ""
+            )
+            recent_bot_text = " ".join(m.get("content", "") for m in history[-4:] if m.get("role") == "assistant")
+            no_repeat_cue = (
+                "ห้ามทวนรหัสเมนู 2015 / 2026 หรือคำอธิบายหน้าจอซ้ำจากรอบก่อนหน้า ตอบเฉพาะประเด็นใหม่ที่ลูกค้าถามเพิ่มสั้นกระชับ และไม่ต้องถามย้อนปิดท้าย"
+                if phone_mode and re.search(r"2015|2026|สองศูนย์หนึ่งห้า|สองศูนย์สองหก|โปรโมชันอัตโนมัติ", recent_bot_text) else ""
+            )
+            prefix_hints = "\n".join(x for x in (target_cue, topic_pin_hint, synth_cue, no_repeat_cue) if x)
             if prefix_hints:
                 found = f"{prefix_hints}\n{found}"
             prev_kb = any(m["role"] == "assistant" and C.SCREEN_MARK in m["content"] for m in history[-2:])
@@ -4283,6 +4375,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             heard,
             history,
             multi_pass=multi_pass_used,
+            multi_angle=multi_angle_used,
             abstained=abstained,
             used_nearby=used_nearby_only,
         )
@@ -4321,13 +4414,6 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             )
             said_before, mark = len(said), time.perf_counter()  # mark: where each phrase's own time starts
             words, shown, side = beside(tokens, screen, known, sources, turn, stop)
-            if reasoning_buf:
-                log.info(
-                    "THINK-MODE (effort=%s, rc=%d chars, multi_pass=%s)",
-                    turn_effort,
-                    sum(len(x) for x in reasoning_buf),
-                    multi_pass_used,
-                )
             for chunk in chunk_sentences(words, min_chars=18 if phone_mode_turn else 20, max_chars=150 if phone_mode_turn else 140):
                 if C.SILENT_MARK in chunk:  # the words were for someone else in the room: no answer at all
                     log.info("not said to the secretary: no answer")
@@ -4391,6 +4477,14 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                     log.info("BOT  (%.2fs | boss %.2f judge %.2f voice %.2f): %s", time.perf_counter() - t0, got - mark,
                              judged - got, time.perf_counter() - judged, masked(text))
                     mark = time.perf_counter()
+            if reasoning_buf:
+                log.info(
+                    "THINK-MODE (effort=%s, rc=%d chars, multi_pass=%s, multi_angle=%s)",
+                    turn_effort,
+                    sum(len(x) for x in reasoning_buf),
+                    multi_pass_used,
+                    multi_angle_used,
+                )
             if turn.get("silent"):
                 break
             yield from showing(shown, side)  # the rest of the screen, each line as it passes
@@ -5401,9 +5495,19 @@ def make_app(stream, public=False):
         # 2) Query embedded BrainMirror (PyThaiNLP 160+ accounting dict + pgvector HNSW + Adaptive Pass-2, user-zone locked)
         if BRAIN_MIRROR.ready:
             try:
-                ans = BRAIN_MIRROR.quick_answer(
-                    effective_q, audience="user", mode="ultra", max_chars=min(2400, max_chars + 450), include_media=False
+                angles = _decompose_multi_angle_queries(
+                    q, recent_ctx if not _is_explicit_topic_switch(q) else ""
                 )
+                ans = ""
+                if len(angles) >= 2:
+                    per_cap = max(500, max_chars // len(angles[:3]) + 150)
+                    ans = BRAIN_MIRROR.batch_ask(
+                        angles[:3], audience="user", mode="ultra", max_chars_per_answer=per_cap, include_media=False
+                    )
+                if not ans or _is_brain_abstain(ans):
+                    ans = BRAIN_MIRROR.quick_answer(
+                        effective_q, audience="user", mode="ultra", max_chars=min(2400, max_chars + 450), include_media=False
+                    )
                 if (not ans or _is_brain_abstain(ans)) and effective_q != q:
                     ans = BRAIN_MIRROR.quick_answer(
                         q, audience="user", mode="ultra", max_chars=min(2400, max_chars + 450), include_media=False

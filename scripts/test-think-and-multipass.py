@@ -22,8 +22,20 @@ TARGET_NAMES = {
     "CALL_LAST_SLUGS",
     "_extract_note_slugs",
     "_PHONE_INTENT_HINTS",
+    "_ASPECT_ANGLE_RULES",
     "_normalize_bc_stt_typos",
     "_expand_phone_intent_queries",
+    "_decompose_multi_angle_queries",
+    "_STANDALONE_TOPIC_RE",
+    "_EXPLICIT_TOPIC_SWITCH_RE",
+    "_FOLLOWUP_START_RE",
+    "_is_explicit_topic_switch",
+    "_INCOMPLETE_TAIL_RE",
+    "_is_incomplete_thai_tail",
+    "_DANGLING_FRAGMENT_RE",
+    "_is_dangling_fragment_turn",
+    "_FOREIGN_SLIP_RE",
+    "_sanitize_thai_reply_text",
     "_COMPLEX_THINK_RE",
     "_should_use_think_mode",
     "DSML_BAR",
@@ -188,6 +200,53 @@ def main():
         "อีกอัน slug: howto-pos-hardware-display-promo และ slug: menu-cat-2-stock",
     ])
     assert extracted == ["howto-pos-hardware-display-promo", "menu-cat-2-stock"], extracted
+
+    # 8. Multi-angle decomposition & fusion triggers
+    decomp = scope["_decompose_multi_angle_queries"]
+    ang_promo_alert = decomp("8 แถม 2 จะมีเตือนมั้ย")
+    joined_pa = " | ".join(ang_promo_alert)
+    assert len(ang_promo_alert) >= 2, f"Expected multi-angle for 8-get-2 alert, got {ang_promo_alert!r}"
+    assert "โปรโมชันอัตโนมัติ" in joined_pa and "2015" in joined_pa
+    assert "เสียงแจ้งเตือน" in joined_pa and ("POS" in joined_pa or "หน้าจอแสดงผล" in joined_pa)
+
+    ang_followup = decomp("ถ้ายิงเจ็ดชิ้นมันจะเตือนไหม", "ถ้าซื้อครบแปดแถมสามชิ้น")
+    joined_fu = " | ".join(ang_followup)
+    assert len(ang_followup) >= 2, f"Expected multi-angle for scan+alert follow-up, got {ang_followup!r}"
+    assert "เสียงแจ้งเตือน" in joined_fu
+
+    ang_cost = decomp("ถ้าขายก่อนซื้อต้นทุนจะเพี้ยนไหมแล้วแก้ยังไง")
+    assert len(ang_cost) >= 2, f"Expected multi-angle for negative-stock costing, got {ang_cost!r}"
+    assert any("2050" in a or "ต้นทุน" in a for a in ang_cost)
+
+    ang_simple = decomp("เบอร์โทรติดต่ออะไร")
+    assert len(ang_simple) <= 2, f"Expected lean queries for simple question, got {ang_simple!r}"
+
+    assert should_think("8 แถม 2 จะมีเตือนมั้ย", []) is True
+    assert should_think("คำถามสั้น", [], multi_angle=True) is True
+
+    # 9. _sanitize_thai_reply_text replaces stray foreign slips while preserving tech acronyms
+    san = scope["_sanitize_thai_reply_text"]
+    assert san("อยู่ใน fórmula ซื้อครบแถม") == "อยู่ใน สูตร ซื้อครบแถม"
+    assert san("ตั้งค่า POS FIFO และ VAT 7% เมนู 2015") == "ตั้งค่า POS FIFO และ VAT 7% เมนู 2015"
+
+    # 10. Incomplete tail + dangling fragment guards
+    is_frag = scope["_is_dangling_fragment_turn"]
+    is_inc = scope["_is_incomplete_thai_tail"]
+    for frag in ("แล้วถ้า", "แล้วถ้าเกิด", "คือว่า", "หมายถึง"):
+        assert is_frag(frag) is True, f"Expected fragment=True for {frag!r}"
+    for real_q in ("ถ้าซื้อครบแปดแถมสามชิ้น", "แล้วถ้าเจ็ดแถมสองล่ะ"):
+        assert is_frag(real_q) is False, f"Expected fragment=False for {real_q!r}"
+    assert is_inc("ไม่ใช่เสียงเตือนมีระบบ") is True
+
+    # 11. AST verification: THINK-MODE log runs AFTER chunk_sentences(words) loop in reply()
+    src_text = VA_SRC.read_text(encoding="utf-8")
+    tree = ast.parse(src_text)
+    reply_fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "reply"), None)
+    assert reply_fn is not None
+    reply_src = ast.get_source_segment(src_text, reply_fn) or ""
+    idx_loop = reply_src.find("for chunk in chunk_sentences(words")
+    idx_log = reply_src.find('"THINK-MODE (effort=%s')
+    assert idx_loop != -1 and idx_log != -1 and idx_log > idx_loop, "THINK-MODE log must execute after chunk_sentences(words)"
 
     print("test-think-and-multipass.py: ALL PASSED")
 
