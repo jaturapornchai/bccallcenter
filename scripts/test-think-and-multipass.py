@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "jarvis"))
 sys.path.insert(0, str(ROOT / "jarvis" / "_vendor"))
 
 import config as C  # noqa: E402
-from brain_mirror import BrainVaultMirror, _normalize_search_text  # noqa: E402
+from brain_mirror import BrainVaultMirror, _normalize_search_text, _tokenize_query  # noqa: E402
 
 TARGET_NAMES = {
     "CALL_LAST_SLUGS",
@@ -247,6 +247,48 @@ def main():
     idx_loop = reply_src.find("for chunk in chunk_sentences(words")
     idx_log = reply_src.find('"THINK-MODE (effort=%s')
     assert idx_loop != -1 and idx_log != -1 and idx_log > idx_loop, "THINK-MODE log must execute after chunk_sentences(words)"
+
+    # 11b. /brain/ask hands Gemini Live the nearby text, not the repr of the whole search_nearby() dict
+    assert '_compact_local(nearby["text"])' in src_text and "_compact_local(nearby)" not in src_text
+
+    # 12. Call ch0eo: "มีระบบสะสมแต้มหรือเปล่า ... วิธีตัดแต้มทำยังไง" abstained with topCosine 0.0 although the note exists
+    fix_stt = scope["_normalize_bc_stt_typos"]
+    heard_points = "เอ่อคุณมีระบบสะสมแต้มหรือเปล่าสะทมแตมแล้วก็ วิธีสะสมวิถีตัดแต้มทำยังไง"
+    fixed_points = fix_stt(heard_points)
+    assert "สะทมแตม" not in fixed_points and "วิถี" not in fixed_points, f"STT points typos not repaired: {fixed_points!r}"
+    assert "สะสมแต้ม" in fixed_points and "วิธีตัดแต้ม" in fixed_points, f"STT points typos not repaired: {fixed_points!r}"
+    assert fix_stt("พิธีสะสมแต้มทำยังไง") == "วิธีสะสมแต้มทำยังไง"
+    assert fix_stt("วิถีชีวิตชุมชน") == "วิถีชีวิตชุมชน", "a real word outside the points context must stay"
+
+    pg = bm._get_pg()
+    if pg is not None and pg.stats().get("ready"):
+        # 12a. The vector leg is an exact scan: its best chunk is the true nearest chunk, never an HNSW near-miss
+        q_points = "มีระบบสะสมแต้มหรือเปล่า วิธีสะสมแต้ม วิธีตัดแต้มทำยังไง"
+        embed_points = f"{q_points} {' '.join(_tokenize_query(q_points, expand_synonyms=False, keep_codes=True)[:6])}"
+        knn = pg.hybrid_search(q_points, tokens=[], audience="user", limit=1, embed_text=embed_points)
+        truth = pg.slug_cosines(embed_points, ["howto-ar-member-points"], audience="user")
+        assert knn["ok"] and knn["hits"][0]["slug"] == "howto-ar-member-points", f"vector leg missed the nearest chunk: {knn['hits'][:1]}"
+        assert abs(knn["hits"][0]["cosine"] - truth["howto-ar-member-points"]) < 1e-3, (knn["hits"][0]["cosine"], truth)
+
+        # 12b. A note that wins on words but sits outside the vector top-K reports its true cosine, not 0.0
+        res_cut = bm.search_with_meta("วิธีตัดแต้มทำยังไง", limit=4, audience="user")
+        assert res_cut["hits"][0]["slug"] == "howto-ar-member-points" and res_cut["hits"][0]["cosine"] > 0.3, res_cut["hits"][:1]
+
+        # 12c. The caller's wording (raw STT, repaired STT, each half asked alone) is answered with the right menus
+        for q, must in (
+            (heard_points, ("1022",)),
+            (fixed_points, ("1022", "บันทึกตัดแต้ม")),
+            ("วิธีตัดแต้มทำยังไง", ("บันทึกตัดแต้ม", "6010")),
+            ("วิธีสะสมแต้มทำยังไง", ("1022",)),
+        ):
+            ans = bm.quick_answer(q, audience="user", mode="ultra", max_chars=2500)
+            assert "🛑 Abstain" not in ans, f"points question must not abstain: {q!r} -> {ans[:160]}"
+            assert "slug: howto-ar-member-points" in ans.splitlines()[0], f"wrong note for {q!r}: {ans.splitlines()[0]}"
+            assert all(k in ans for k in must), f"answer for {q!r} lacks {must}"
+
+        # 12d. The semantic OOV gate still blocks off-topic questions that share a word with a note
+        for oov in ("ราคาทองคำแท่งวันนี้บาทละเท่าไหร่ครับ", "อากาศที่เชียงใหม่พรุ่งนี้ฝนจะตกไหม"):
+            assert "🛑 Abstain" in bm.quick_answer(oov, audience="user"), f"off-topic question must abstain: {oov}"
 
     print("test-think-and-multipass.py: ALL PASSED")
 

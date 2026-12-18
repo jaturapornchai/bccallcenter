@@ -5,7 +5,7 @@ Architecture:
 - Embeddings via local Ollama ``bge-m3:latest`` (1024-dim multilingual Thai/English, ~20–60ms warm).
 - Thai Word Segmentation via ``pythainlp`` ``newmm`` with custom BC accounting/ERP/POS dictionary.
 - Single-round-trip parameterized SQL combining:
-    1) ``pgvector`` HNSW cosine similarity (``embedding <=> $vec``)
+    1) ``pgvector`` exact cosine KNN (``embedding <=> $vec`` by sequential scan, never the approximate HNSW index)
     2) PostgreSQL ``GIN`` ``tsvector`` full-text ranking on Thai-segmented tokens (``tokens_th``)
   fused via Reciprocal Rank Fusion (RRF), strictly enforcing ``audience = 'user'`` for customer calls.
 - Fail-soft with circuit breaker: if PostgreSQL or Ollama is offline, callers fall back seamlessly to
@@ -722,7 +722,7 @@ class BrainPgVectorStore:
         timeout_s: float = 1.0,
         embed_text: str | None = None,
     ) -> dict[str, Any]:
-        """Single-SQL Hybrid RRF combining pgvector HNSW cosine + Thai-segmented GIN tsvector."""
+        """Single-SQL Hybrid RRF combining exact pgvector cosine KNN + Thai-segmented GIN tsvector."""
         t0 = time.perf_counter()
         empty = {"ok": False, "hits": [], "embedMs": 0.0, "sqlMs": 0.0, "totalMs": 0.0}
         if not self.enabled:
@@ -767,13 +767,17 @@ class BrainPgVectorStore:
                         SELECT CAST(:vec AS vector) AS qvec, to_tsquery('simple', :tsq) AS tsq
                     ),
                     vec_hits AS (
-                        SELECT
-                            id, slug, chunk_idx, folder, audience, title, heading, content,
-                            (1.0 - (embedding <=> (SELECT qvec FROM q)))::float8 AS cosine,
-                            ROW_NUMBER() OVER (ORDER BY embedding <=> (SELECT qvec FROM q))::int AS v_rank
-                        FROM brain_chunks
-                        {where_vec}
-                        ORDER BY embedding <=> (SELECT qvec FROM q)
+                        -- Exact KNN: ordering by the computed cosine keeps the planner off the approximate HNSW
+                        -- index, which silently dropped the true nearest chunk (1.7% of top-24 at ef_search=64).
+                        SELECT s.*, ROW_NUMBER() OVER (ORDER BY s.cosine DESC, s.id)::int AS v_rank
+                        FROM (
+                            SELECT
+                                id, slug, chunk_idx, folder, audience, title, heading, content,
+                                (1.0 - (embedding <=> (SELECT qvec FROM q)))::float8 AS cosine
+                            FROM brain_chunks
+                            {where_vec}
+                        ) s
+                        ORDER BY s.cosine DESC, s.id
                         LIMIT 24
                     ),
                     fts_hits AS (
@@ -820,15 +824,20 @@ class BrainPgVectorStore:
                 else:
                     sql = f"""
                     SELECT
-                        slug, chunk_idx, folder, audience, title, heading, content,
-                        (1.0 - (embedding <=> CAST(:vec AS vector)))::float8 AS cosine,
+                        s.slug, s.chunk_idx, s.folder, s.audience, s.title, s.heading, s.content,
+                        s.cosine,
                         0.0::float8 AS fts_score,
-                        ROW_NUMBER() OVER (ORDER BY embedding <=> CAST(:vec AS vector))::int AS v_rank,
+                        ROW_NUMBER() OVER (ORDER BY s.cosine DESC, s.id)::int AS v_rank,
                         999::int AS f_rank,
-                        (1.0 - (embedding <=> CAST(:vec AS vector)))::float8 AS rrf_score
-                    FROM brain_chunks
-                    {where_vec}
-                    ORDER BY embedding <=> CAST(:vec AS vector)
+                        s.cosine AS rrf_score
+                    FROM (
+                        SELECT
+                            id, slug, chunk_idx, folder, audience, title, heading, content,
+                            (1.0 - (embedding <=> CAST(:vec AS vector)))::float8 AS cosine
+                        FROM brain_chunks
+                        {where_vec}
+                    ) s
+                    ORDER BY s.cosine DESC, s.id
                     LIMIT :lim
                     """
                     params = {"vec": vec_str, "lim": lim}
@@ -867,6 +876,48 @@ class BrainPgVectorStore:
             "sqlMs": sql_ms,
             "totalMs": total_ms,
         }
+
+    def slug_cosines(
+        self,
+        embed_text: str,
+        slugs: list[str],
+        *,
+        audience: str = "user",
+        timeout_s: float = 1.0,
+    ) -> dict[str, float]:
+        """Exact best-chunk cosine per note, for notes the top-K vector leg of hybrid_search did not return."""
+        wanted = [s for s in dict.fromkeys(slugs) if s][:12]
+        if not self.enabled or not wanted:
+            return {}
+        vec, _ = self.embed_query((embed_text or "").strip(), timeout_s=timeout_s)  # cached by hybrid_search just before
+        if vec is None:
+            return {}
+        aud = (audience or "user").strip().lower()
+        if aud not in ("user", "dev", "all"):
+            aud = "user"
+        params: dict[str, Any] = {"vec": _format_pg_vector(vec), "slugs": wanted}
+        aud_filter = ""
+        if aud != "all":
+            aud_filter = "AND audience = :aud"
+            params["aud"] = aud
+        sql = f"""
+        SELECT slug, max(1.0 - (embedding <=> CAST(:vec AS vector)))::float8
+        FROM brain_chunks
+        WHERE slug = ANY(:slugs) {aud_filter}
+        GROUP BY slug
+        """
+        with self._pg_lock:
+            conn = self._get_conn_locked(timeout_s=max(0.5, timeout_s))
+            if conn is None:
+                return {}
+            try:
+                rows = conn.run(sql, **params)
+            except Exception as e:
+                self._close_conn_locked()
+                self._pg_fail_until = time.monotonic() + 15.0
+                log.warning("BC Brain pgvector slug_cosines fallback (%s)", type(e).__name__)
+                return {}
+        return {str(r[0]): round(float(r[1] or 0.0), 4) for r in rows}
 
 
 _SHARED_PG_LOCK = threading.Lock()

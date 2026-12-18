@@ -3088,6 +3088,8 @@ def _normalize_bc_stt_typos(text: str) -> str:
     s = re.sub(r"บรรยากาศ\s*(?=มี\s*หลาย\s*สาขา)", "บริษัท ", s)
     s = re.sub(r"เซ็นต?์?เตอร?์?", "ศูนย์กลาง ", s)
     s = re.sub(r"เรฟเฟอร?์?เลน[ซ์ส]?", "ลูกค้าอ้างอิง reference ", s, flags=re.I)
+    s = re.sub(r"สะ[ทส]มแตม|สะทมแต้ม", "สะสมแต้ม", s)
+    s = re.sub(r"(?:วิถี|พิธี)(?=\s*(?:สะสม|ตัดแต้ม|แลกแต้ม|ใช้แต้ม))", "วิธี", s)
     return re.sub(r" {2,}", " ", s).strip()
 
 
@@ -5521,8 +5523,8 @@ def make_app(stream, public=False):
                 nearby = BRAIN_MIRROR.search_nearby(
                     effective_q, audience="user", limit_notes=2, limit_menus=4, max_chars_per_note=min(800, max_chars), min_score=10.0
                 )
-                if nearby:
-                    return {"ok": True, "found": True, "source": "brain_mirror_nearby", "content": _compact_local(nearby)}
+                if nearby and nearby.get("text"):
+                    return {"ok": True, "found": True, "source": "brain_mirror_nearby", "content": _compact_local(nearby["text"])}
             except Exception as exc:
                 log.warning("Unified /brain/ask mirror error: %s", exc)
         return {"ok": True, "found": False, "source": "none", "content": ""}

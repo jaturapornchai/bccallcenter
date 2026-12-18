@@ -1456,7 +1456,7 @@ class BrainVaultMirror:
         limit: int = 8,
         audience: str = "user",
     ) -> dict[str, Any]:
-        """Hybrid search fusing In-RAM Thai-Segmented BM25 + PostgreSQL 18 pgvector HNSW + Thai GIN FTS."""
+        """Hybrid search fusing In-RAM Thai-Segmented BM25 + PostgreSQL 18 pgvector exact cosine KNN + Thai GIN FTS."""
         self.maybe_refresh()
         q = (query or "").strip()
         aud = (audience or "user").strip().lower() or "user"
@@ -1560,12 +1560,13 @@ class BrainVaultMirror:
             if int_score >= 8:
                 lex_by_slug[note["slug"]] = (float(int_score), sub_hits, primary_hits, note)
 
-        # Hybrid pgvector HNSW + PostgreSQL Thai GIN FTS fusion (fail-soft, ~25–55ms warm, <3ms cached)
+        # Hybrid pgvector exact cosine KNN + PostgreSQL Thai GIN FTS fusion (fail-soft, ~25–55ms warm, <3ms cached)
         pg_used = False
         pg_ms = 0.0
         max_pg_cosine = 0.0
         best_chunk_by_slug: dict[str, dict[str, Any]] = {}
         pg = self._get_pg()
+        embed_text = f"{q} {' '.join(primary_tokens[:6])}".strip()
         if pg is not None:
             pg_res = pg.hybrid_search(
                 q,
@@ -1573,7 +1574,7 @@ class BrainVaultMirror:
                 audience=aud,
                 limit=max(12, int(limit) + 4),
                 timeout_s=0.95,
-                embed_text=f"{q} {' '.join(primary_tokens[:6])}".strip(),
+                embed_text=embed_text,
             )
             if pg_res.get("ok"):
                 pg_used = True
@@ -1631,10 +1632,18 @@ class BrainVaultMirror:
                 "pgMs": pg_ms,
             }
 
+        # The vector leg returns only its top chunks, so a note that won on words alone has no cosine yet. Read its
+        # exact cosine: treating "not returned" as 0.0 made the semantic OOV gate veto in-domain questions.
+        lex_only_cos: dict[str, float] = {}
+        if pg_used:
+            unseen = [it[3]["slug"] for it in top_items if it[3]["slug"] not in best_chunk_by_slug]
+            if unseen:
+                lex_only_cos = pg.slug_cosines(embed_text, unseen, audience=aud, timeout_s=0.95)
+
         hits: list[dict[str, Any]] = []
         for sc, _, _, note in top_items:
             ch = best_chunk_by_slug.get(note["slug"])
-            cos = round(float(ch.get("cosine", 0.0)), 4) if ch else 0.0
+            cos = round(float(ch.get("cosine", 0.0)), 4) if ch else lex_only_cos.get(note["slug"], 0.0)
             hits.append({
                 "slug": note["slug"],
                 "title": note["title"],
@@ -1676,7 +1685,9 @@ class BrainVaultMirror:
         # Semantic OOV gate (pgvector + bge-m3): blocks accidental lexical overlap like "เชียงใหม่" or "ราคา+บาท"
         # on unrelated topics (gold price, weather, durian) while preserving exact 4-digit menu/title hits and
         # strong in-domain lexical matches whose query itself has strong semantic relevance (max_pg_cosine >= 0.52).
-        effective_domain_cos = top_cosine if top_cosine > 0.0 else (max_pg_cosine if (coverage >= 0.85 and top_score >= 120) else 0.0)
+        lex_domain_cos = max_pg_cosine if (coverage >= 0.85 and top_score >= 120) else 0.0
+        vec_saw_top = top_cosine > 0.0 and top_note_obj["slug"] in best_chunk_by_slug
+        effective_domain_cos = top_cosine if vec_saw_top else max(top_cosine, lex_domain_cos)
         strong_lex_in_domain = bool(top_score >= 160 and coverage >= 0.65 and effective_domain_cos >= 0.45)
         if pg_used and not menu_codes and not exact_title_hit and not strong_lex_in_domain and effective_domain_cos < 0.49:
             confidence = "low"
