@@ -5494,7 +5494,7 @@ def make_app(stream, public=False):
                     "source": "qa_cache_taught" if cached.get("taught") else "qa_cache",
                     "content": _compact_local(ans_text),
                 }
-        # 2) Query embedded BrainMirror (PyThaiNLP 160+ accounting dict + pgvector HNSW + Adaptive Pass-2, user-zone locked)
+        # 2) Query embedded BrainMirror (PyThaiNLP 160+ accounting dict + pgvector exact-KNN + Adaptive Pass-2, user-zone locked)
         if BRAIN_MIRROR.ready:
             try:
                 angles = _decompose_multi_angle_queries(

@@ -1,11 +1,11 @@
-"""PostgreSQL 18 + pgvector HNSW + Thai-Segmented Full-Text Hybrid RRF Store for Embedded BC Brain.
+"""PostgreSQL 18 + pgvector exact-KNN + Thai-Segmented Full-Text Hybrid RRF Store for Embedded BC Brain.
 
 Architecture:
 - Dedicated local container ``bccallcenter-pg`` (``pgvector/pgvector:0.8.6-pg18`` on ``127.0.0.1:5446``).
 - Embeddings via local Ollama ``bge-m3:latest`` (1024-dim multilingual Thai/English, ~20–60ms warm).
 - Thai Word Segmentation via ``pythainlp`` ``newmm`` with custom BC accounting/ERP/POS dictionary.
 - Single-round-trip parameterized SQL combining:
-    1) ``pgvector`` exact cosine KNN (``embedding <=> $vec`` by sequential scan, never the approximate HNSW index)
+    1) ``pgvector`` exact cosine KNN (``embedding <=> $vec`` by sequential scan; the table keeps no approximate ANN index)
     2) PostgreSQL ``GIN`` ``tsvector`` full-text ranking on Thai-segmented tokens (``tokens_th``)
   fused via Reciprocal Rank Fusion (RRF), strictly enforcing ``audience = 'user'`` for customer calls.
 - Fail-soft with circuit breaker: if PostgreSQL or Ollama is offline, callers fall back seamlessly to
@@ -193,7 +193,7 @@ def _split_note_into_chunks(note: dict[str, Any], max_chars: int = 1150) -> list
 
 
 class BrainPgVectorStore:
-    """Thread-safe PostgreSQL 18 + pgvector HNSW + Thai FTS Hybrid RRF backend."""
+    """Thread-safe PostgreSQL 18 + pgvector exact-KNN + Thai FTS Hybrid RRF backend."""
 
     def __init__(
         self,
@@ -331,13 +331,9 @@ class BrainPgVectorStore:
                     )
                     """
                 )
-                conn.run(
-                    """
-                    CREATE INDEX IF NOT EXISTS idx_brain_chunks_hnsw
-                    ON brain_chunks USING hnsw (embedding vector_cosine_ops)
-                    WITH (m = 16, ef_construction = 64)
-                    """
-                )
+                # Queries rank by exact cosine, so an approximate HNSW index is never read; it only costs
+                # disk and per-sync maintenance. Drop it where an older build created it.
+                conn.run("DROP INDEX IF EXISTS idx_brain_chunks_hnsw")
                 conn.run("CREATE INDEX IF NOT EXISTS idx_brain_chunks_tsv ON brain_chunks USING gin (tsv)")
                 conn.run("CREATE INDEX IF NOT EXISTS idx_brain_chunks_aud_slug ON brain_chunks (audience, slug)")
                 self._schema_ready = True
@@ -767,8 +763,8 @@ class BrainPgVectorStore:
                         SELECT CAST(:vec AS vector) AS qvec, to_tsquery('simple', :tsq) AS tsq
                     ),
                     vec_hits AS (
-                        -- Exact KNN: ordering by the computed cosine keeps the planner off the approximate HNSW
-                        -- index, which silently dropped the true nearest chunk (1.7% of top-24 at ef_search=64).
+                        -- Exact KNN by sequential scan: the former approximate HNSW index silently dropped the
+                        -- true nearest chunk (1.7% of top-24 at ef_search=64), so it was removed.
                         SELECT s.*, ROW_NUMBER() OVER (ORDER BY s.cosine DESC, s.id)::int AS v_rank
                         FROM (
                             SELECT

@@ -1,4 +1,4 @@
-"""Sync Embedded BC Brain vault into PostgreSQL 18 pgvector (HNSW + Thai FTS) and run accuracy/speed benchmark.
+"""Sync Embedded BC Brain vault into PostgreSQL 18 pgvector (exact-KNN + Thai FTS) and run accuracy/speed benchmark.
 
 Usage:
   D:\\bctest01\\.venv\\Scripts\\python.exe -X utf8 scripts\\sync-brain-pgvector.py
