@@ -95,7 +95,7 @@ flowchart LR
     GeminiLive <-->|Unified Super-Brain POST /brain/ask + Fallback Hybrid RRF| Jarvis
     GeminiLive -.->|Fail-Soft Local Hybrid RRF| Brain
     Jarvis <-->|3-Ear Local STT + Silero VAD + OmniVoice Fallback| LocalAI["Local AI (Typhoon GPU / OpenThai CPU / Faster-Whisper CPU)"]
-    Jarvis <-->|In-Process Hybrid RRF| Brain["Embedded BC Brain (bcbrain/vault + pgvector:5446 + Ollama bge-m3:11434)"]
+    Jarvis <-->|In-Process Hybrid RRF| Brain["Embedded BC Brain (bcbrain/vault + pgvector:5446 + MiniLM 384-dim CPU)"]
     Jarvis <-->|LLM / Judge / Streaming TTS| CloudAI["Direct DeepSeek API + ElevenLabs (+ 2GB Disk Cache / OmniVoice Fallback)"]
     Engine <-->|Customer 360° + Language + Auto-Ticket| CRM["CRM & Quality Store (data/*.json)"]
     Engine -->|Post-Call QA + missingInfo| QA["3-Tier Token-Saving 5-Min Reviewer (lib/quality-reviewer.mjs)"]
@@ -110,7 +110,7 @@ flowchart LR
 | **SIP / RTP & WebRTC Bridge** | Node.js `dgram` SIP/SDP + `werift` WebRTC + `lib/g711.mjs` | `UDP 5060` + RTP (`20000–30000`) | รับสายเข้าไม่จำกัดคู่สาย (ขยายอัตโนมัติจาก 5 ช่องสแตนด์บาย), แปลง G.711 μ-law 20ms Pacer, อัดเสียง Stereo WAV 8kHz |
 | **J.A.R.V.I.S Voice Agent** | Python, FastRTC (`PUBLIC_CALLS=0` ไม่จำกัด), `ctranslate2`, `onnxruntime`, `faster-whisper`, `pythainlp`, `scipy`, `httpx` (`max_connections=64`) | `7860` (Owner) / `7861` (Public Line) | สมองเสียง AI, 3 หูฟังเสียง, Barge-in, 6 ภาษา, Grounding Judge, TTS & QA Cache |
 | **Vector Knowledge Base** | PostgreSQL 18 + `pgvector 0.8.6` (`docker-compose.brain.yml`) + `pg` / `pg8000` | `127.0.0.1:5446` | จัดเก็บ 3,333 Chunks (`384-dim` Exact Cosine KNN + Thai GIN FTS), แยกโซน `user`/`dev` |
-| **Local Embedding Server** | Ollama (`bge-m3:latest`) | `127.0.0.1:11434` | สร้างเวกเตอร์ภาษาไทย/อังกฤษแบบโลคอล (`keep_alive=-1`) |
+| **Local Embedding (In-Process)** | `paraphrase-multilingual-MiniLM-L12-v2` ใน J.A.R.V.I.S (`jarvis/brain_pgvector.py`) + `POST /brain/embed` | `127.0.0.1:7860` (สายเจ้าของเท่านั้น ไม่เปิดบนสายสาธารณะ `7861`) | สร้างเวกเตอร์ 384 มิติด้วยโมเดลเดียวกับที่สร้าง `brain_chunks`; หน้า **สมอง BC** ฝั่ง Node (`lib/brain-pgvector.mjs`) ขอเวกเตอร์คำค้นผ่าน `/brain/embed` เมื่อ `BRAIN_EMBED_URL=local://transformers` |
 | **Optional LiveKit Stack** | LiveKit Server + LiveKit SIP + Asterisk PJSIP (`livekit-voice-ai/`) | ดูใน `livekit-voice-ai/README.md` | ชุดสถาปัตยกรรม Full-Duplex LiveKit SIP ทางเลือก |
 
 ### โครงสร้างโปรเจกต์
@@ -123,7 +123,7 @@ flowchart LR
 - `lib/crm-store.mjs` + `lib/call-memory.mjs` + `lib/call-cost.mjs` + `lib/call-shield.mjs` — ฐานข้อมูล CRM โลคอล, ประวัติการคุยรายเบอร์, ตัวคำนวณต้นทุนต่อสายเป็นเงินบาท (`BigInt micro-THB`), และเกราะป้องกันยิงสาย/คนแกล้งระดับ SIP `INVITE` (`data/call-shield.json`)
 - `lib/call-analyzer.mjs` — วิเคราะห์หลังวางสายผ่าน Ollama Cloud (`deepseek-v4.1-flash`) พร้อมฟิลด์ `missingInfo` ในรอบเดียว
 - `lib/quality-review-store.mjs` + `lib/quality-reviewer.mjs` — ตัวตั้งเวลาตรวจคุณภาพสายใหม่ทุก 5 นาทีแบบประหยัด Token 3 ระดับ (`reused_qa` / `trivial_skip` / `clean_qa_skip` / `auditBatchSessions`) + `Brain Miss Log`
-- `lib/brain-store.mjs` + `lib/brain-pgvector.mjs` — คลังความรู้ **สมอง BC** ฝั่ง Node.js (Hot-Reload + Hybrid RRF ผ่าน `pgvector` + ล็อกโซน `user` สำหรับผู้ชม)
+- `lib/brain-store.mjs` + `lib/brain-pgvector.mjs` — คลังความรู้ **สมอง BC** ฝั่ง Node.js (Hot-Reload + Hybrid RRF ผ่าน `pgvector` แบบ Exact Cosine KNN โดยขอเวกเตอร์คำค้น 384 มิติจาก J.A.R.V.I.S `POST /brain/embed` + ล็อกโซน `user` สำหรับผู้ชม; `GET /api/brain/overview` ตอบ `mode: "embedded-hybrid-pgvector"` เมื่อได้ผลจากเวกเตอร์ และกลับไปใช้คลังในหน่วยความจำ `embedded-local` เมื่อ J.A.R.V.I.S หรือฐานขัดข้อง)
 - `jarvis/` — ซอร์สโค้ด **J.A.R.V.I.S Voice Agent** (`voice_agent.py`, `config.py`, `openthai_asr.py`, `brain_mirror.py`, `brain_pgvector.py`, `grounding.py`, `elevenlabs_tts.py`, `gemini_tts.py`, `qa_cache.py`)
 - `src/` — หน้าจอ **ระบบ BC Call Center** (`page.tsx`, `JeadInfoRequestPanel.tsx`, `LineCard.tsx`, `CallQaDrawer.tsx`, `CallbackAlertPanel.tsx`, `CrmWorkspace.tsx`, `AnalyticsWorkspace.tsx`, `BrainWorkspace.tsx`, `voice-alert.ts`, `audio-bridge.ts`)
 - `docker-compose.brain.yml` + `scripts/sync-brain-pgvector.py` — คอนเทนเนอร์ PostgreSQL 18 `pgvector` และสคริปต์ซิงก์ดัชนี + Benchmark 114 คำถาม (ต้องตอบตรง 106 + ต้องงดตอบ 8)
@@ -184,10 +184,7 @@ LLM_PHONE_THINK_MAX_TOKENS=1024
 ## Dependencies & Usage (วิธีติดตั้งและใช้งาน)
 
 ### เตรียม Local Models บนเครื่อง
-1. ติดตั้ง [Ollama](https://ollama.com) แล้วดึงโมเดล Embedding โลคอล:
-   ```bash
-   ollama pull bge-m3:latest
-   ```
+1. โมเดล Embedding (`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`) รันใน J.A.R.V.I.S บน CPU ไม่ต้องใช้ Ollama: ครั้งแรกโหลดจาก Hugging Face cache ในเครื่อง ถ้ายังไม่มีจะดาวน์โหลดให้อัตโนมัติ
 2. เตรียมโฟลเดอร์โมเดล STT โลคอลใน `jarvis/models/` (ไม่ถูก commit ลง Git):
    - `jarvis/models/typhoon-whisper-turbo-ct2/` (`typhoon-ai/typhoon-whisper-turbo` รูปแบบ CTranslate2)
    - `jarvis/models/openthai2_asr_fp32/` (`iapp/OpenThai2.0-ASR-Streaming-ONNX` ประกอบด้วย `encoder.onnx`, `decoder_joint.onnx`, `tokens.txt`)
@@ -252,5 +249,5 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/watchdog.ps1 -Instal
 - **Real-time Voice Transport**: [FastRTC](https://github.com/gradio-app/fastrtc) & [LiveKit Agents](https://github.com/livekit/agents)
 - **Local Speech-to-Text (STT)**: [Typhoon Whisper Turbo](https://huggingface.co/typhoon-ai/typhoon-whisper-turbo), [OpenThai 2.0 ASR Streaming ONNX](https://huggingface.co/iapp/OpenThai2.0-ASR-Streaming-ONNX), [Faster-Whisper](https://github.com/SYSTRAN/faster-whisper) & [Silero VAD](https://github.com/snakers4/silero-vad)
 - **Text-to-Speech (TTS)**: [ElevenLabs](https://elevenlabs.io) & [k2-fsa/OmniVoice](https://github.com/k2-fsa/OmniVoice) (`hotdogs/omnivoice-thai`)
-- **LLM & Embeddings**: [Google Gemini Live API](https://ai.google.dev/gemini-api/docs/live) (`gemini-4-live`), [Ollama](https://github.com/ollama/ollama) (DeepSeek & Local `bge-m3`)
+- **LLM & Embeddings**: [Google Gemini Live API](https://ai.google.dev/gemini-api/docs/live) (`gemini-4-live`), [Ollama](https://github.com/ollama/ollama) (DeepSeek, ทางเลือก), [sentence-transformers MiniLM](https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2) (Embedding 384 มิติ)
 - **Thai NLP & Vector Search**: [PyThaiNLP](https://github.com/PyThaiNLP/pythainlp) & [pgvector](https://github.com/pgvector/pgvector) (PostgreSQL 18 Exact Cosine KNN + GIN)

@@ -5529,6 +5529,24 @@ def make_app(stream, public=False):
                 log.warning("Unified /brain/ask mirror error: %s", exc)
         return {"ok": True, "found": False, "source": "none", "content": ""}
 
+    if not public:  # owner line only (127.0.0.1, never tunnelled): CPU work no customer should be able to trigger
+        @app.post("/brain/embed")  # Ollama /api/embed shape; lib/brain-pgvector.mjs embeds web queries with brain_chunks' model
+        async def post_brain_embed(body: dict):
+            raw = body.get("input")
+            texts = [raw] if isinstance(raw, str) else raw
+            if not (isinstance(texts, list) and 1 <= len(texts) <= 4 and all(isinstance(t, str) and t.strip() for t in texts)):
+                return JSONResponse({"ok": False, "error": "input must be 1-4 non-empty strings"}, status_code=400)
+            pg = BRAIN_MIRROR._get_pg()
+            if pg is None:
+                return JSONResponse({"ok": False, "error": "pgvector disabled"}, status_code=503)
+            embeddings = []
+            for text in texts:
+                vec, _ = await asyncio.to_thread(pg.embed_query, text.strip()[:400])
+                if vec is None:
+                    return JSONResponse({"ok": False, "error": "embed failed"}, status_code=503)
+                embeddings.append(vec)
+            return {"model": pg.embed_model, "embeddings": embeddings}
+
     @app.get("/outputs")  # subtitles, status, info cards, panel (Server-Sent Events)
     async def outputs(webrtc_id: str):
         async def events():
