@@ -42,8 +42,22 @@ _DEFAULT_PG_HOST = "127.0.0.1"
 _DEFAULT_PG_PORT = 5446
 _DEFAULT_PG_DB = "bccallcenter_brain"
 _DEFAULT_PG_USER = "bcbrain"
-_DEFAULT_EMBED_URL = "http://127.0.0.1:11434/api/embed"
-_DEFAULT_EMBED_MODEL = "bge-m3:latest"
+_DEFAULT_EMBED_URL = "local://transformers"
+_DEFAULT_EMBED_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+
+
+def _infer_embed_dim(embed_model: str, explicit_dim: int | None = None) -> int:
+    if explicit_dim is not None and int(explicit_dim) > 0:
+        return int(explicit_dim)
+    env_dim = os.environ.get("BRAIN_EMBED_DIM", "").strip()
+    if env_dim.isdigit() and int(env_dim) > 0:
+        return int(env_dim)
+    low = (embed_model or "").lower()
+    if "minilm" in low:
+        return 384
+    if "embeddinggemma" in low:
+        return 768
+    return EMBED_DIM
 
 _ENV_LOADED = False
 
@@ -59,7 +73,7 @@ def _load_root_env_once() -> None:
         return
     allowed = {
         "BRAIN_PG_HOST", "BRAIN_PG_PORT", "BRAIN_PG_DB", "BRAIN_PG_USER", "BRAIN_PG_PASSWORD",
-        "BRAIN_PG_ENABLED", "BRAIN_EMBED_URL", "BRAIN_EMBED_MODEL",
+        "BRAIN_PG_ENABLED", "BRAIN_EMBED_URL", "BRAIN_EMBED_MODEL", "BRAIN_EMBED_DIM",
     }
     try:
         with open(root_env, encoding="utf-8") as f:
@@ -191,6 +205,7 @@ class BrainPgVectorStore:
         password: str | None = None,
         embed_url: str | None = None,
         embed_model: str | None = None,
+        embed_dim: int | None = None,
         enabled: bool | None = None,
     ) -> None:
         _load_root_env_once()
@@ -203,12 +218,17 @@ class BrainPgVectorStore:
         self.password = password if password is not None else os.environ.get("BRAIN_PG_PASSWORD", "")
         self.embed_url = (embed_url or os.environ.get("BRAIN_EMBED_URL") or _DEFAULT_EMBED_URL).strip()
         self.embed_model = (embed_model or os.environ.get("BRAIN_EMBED_MODEL") or _DEFAULT_EMBED_MODEL).strip()
+        self.embed_dim = _infer_embed_dim(self.embed_model, embed_dim)
 
         self._pg_lock = threading.Lock()
         self._conn: Any = None
         self._schema_ready = False
         self._embed_lock = threading.Lock()
         self._http: httpx.Client | None = None
+        self._local_model_lock = threading.Lock()
+        self._local_tok: Any = None
+        self._local_mdl: Any = None
+        self._local_torch: Any = None
         self._embed_cache: OrderedDict[str, list[float]] = OrderedDict()
         self._embed_cache_max = 512
         self._pg_fail_until = 0.0
@@ -273,6 +293,24 @@ class BrainPgVectorStore:
                 return False
             try:
                 conn.run("CREATE EXTENSION IF NOT EXISTS vector")
+                cur_dim_rows = conn.run(
+                    """
+                    SELECT format_type(a.atttypid, a.atttypmod)
+                    FROM pg_attribute a
+                    JOIN pg_class c ON a.attrelid = c.oid
+                    WHERE c.relname = 'brain_chunks'
+                      AND a.attname = 'embedding'
+                      AND NOT a.attisdropped
+                    """
+                )
+                expected_type = f"vector({self.embed_dim})"
+                if cur_dim_rows and cur_dim_rows[0][0] != expected_type:
+                    log.info(
+                        "BC Brain pgvector embedding dim changed (%s -> %s); recreating brain_chunks",
+                        cur_dim_rows[0][0],
+                        expected_type,
+                    )
+                    conn.run("DROP TABLE IF EXISTS brain_chunks")
                 conn.run(
                     f"""
                     CREATE TABLE IF NOT EXISTS brain_chunks (
@@ -287,7 +325,7 @@ class BrainPgVectorStore:
                         tokens_th TEXT NOT NULL,
                         tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple', tokens_th)) STORED,
                         content_hash TEXT NOT NULL,
-                        embedding vector({EMBED_DIM}) NOT NULL,
+                        embedding vector({self.embed_dim}) NOT NULL,
                         updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                         UNIQUE (slug, chunk_idx)
                     )
@@ -310,12 +348,62 @@ class BrainPgVectorStore:
                 log.warning("BC Brain pgvector ensure_schema failed (%s)", type(e).__name__)
                 return False
 
+    def _is_local_embedder(self) -> bool:
+        return self.embed_url.lower().startswith("local://")
+
+    def _get_local_embedder(self) -> tuple[Any, Any, Any]:
+        with self._local_model_lock:
+            if self._local_mdl is None or self._local_tok is None:
+                import torch
+                from transformers import AutoModel, AutoTokenizer
+
+                t0 = time.perf_counter()
+                try:
+                    tok = AutoTokenizer.from_pretrained(self.embed_model, local_files_only=True)
+                    mdl = AutoModel.from_pretrained(self.embed_model, local_files_only=True).eval()
+                except Exception:
+                    tok = AutoTokenizer.from_pretrained(self.embed_model)
+                    mdl = AutoModel.from_pretrained(self.embed_model).eval()
+                self._local_tok = tok
+                self._local_mdl = mdl
+                self._local_torch = torch
+                hidden_dim = getattr(getattr(mdl, "config", None), "hidden_size", None)
+                if isinstance(hidden_dim, int) and hidden_dim > 0:
+                    self.embed_dim = hidden_dim
+                log.info(
+                    "BC Brain local embedder ready: %s (%d-dim CPU, 0 GPU VRAM) in %.2fs",
+                    self.embed_model,
+                    self.embed_dim,
+                    time.perf_counter() - t0,
+                )
+            return self._local_tok, self._local_mdl, self._local_torch
+
     def embed_texts(self, texts: list[str], timeout_s: float = 25.0) -> list[list[float]] | None:
         if not self.enabled or not texts:
             return None
         now = time.monotonic()
         if now < self._embed_fail_until:
             return None
+        if self._is_local_embedder():
+            try:
+                tok, mdl, torch = self._get_local_embedder()
+                max_len = 160 if len(texts) == 1 else 320
+                enc = tok(texts, padding=True, truncation=True, max_length=max_len, return_tensors="pt")
+                with torch.inference_mode():
+                    out = mdl(**enc)
+                    mask = enc["attention_mask"].unsqueeze(-1).float()
+                    vec = (out.last_hidden_state * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1e-9)
+                    vec = torch.nn.functional.normalize(vec, p=2, dim=1)
+                embs = vec.cpu().tolist()
+                if embs and len(embs[0]) != self.embed_dim:
+                    log.warning("BC Brain embed dim mismatch: got %d expected %d", len(embs[0]), self.embed_dim)
+                    return None
+                self._embed_timeout_streak = 0
+                return embs
+            except Exception as e:
+                self._embed_fail_until = now + 15.0
+                log.warning("BC Brain local embed failed (%s: %s)", type(e).__name__, e)
+                return None
         try:
             client = self._get_http()
             resp = client.post(
@@ -330,8 +418,8 @@ class BrainPgVectorStore:
             embs = data.get("embeddings")
             if not isinstance(embs, list) or len(embs) != len(texts):
                 return None
-            if embs and len(embs[0]) != EMBED_DIM:
-                log.warning("BC Brain embed dim mismatch: got %d expected %d", len(embs[0]), EMBED_DIM)
+            if embs and len(embs[0]) != self.embed_dim:
+                log.warning("BC Brain embed dim mismatch: got %d expected %d", len(embs[0]), self.embed_dim)
                 return None
             self._embed_timeout_streak = 0
             return embs
@@ -371,13 +459,18 @@ class BrainPgVectorStore:
         return vec, ms
 
     def warmup_async(self) -> None:
-        """Non-blocking background reload of bge-m3 into Ollama VRAM (keep_alive=-1) so calls never suffer repeated ReadTimeouts."""
+        """Non-blocking background reload of local/Ollama embedder so calls never suffer repeated ReadTimeouts."""
         if not self.enabled or self._warming:
             return
         self._warming = True
 
         def _bg() -> None:
             try:
+                if self._is_local_embedder():
+                    self._get_local_embedder()
+                    self._embed_fail_until = 0.0
+                    self._embed_timeout_streak = 0
+                    return
                 client = self._get_http()
                 resp = client.post(
                     self.embed_url,
@@ -396,9 +489,14 @@ class BrainPgVectorStore:
         threading.Thread(target=_bg, daemon=True, name="brain-embed-warmup").start()
 
     def warmup(self) -> dict[str, Any]:
-        """Pre-warm PostgreSQL connection, schema, and Ollama bge-m3 VRAM on startup."""
+        """Pre-warm PostgreSQL connection, schema, and embedder on startup."""
         if not self.enabled:
             return {"enabled": False, "ready": False}
+        if self._is_local_embedder():
+            try:
+                self._get_local_embedder()
+            except Exception as e:
+                log.warning("BC Brain local embedder init failed (%s)", type(e).__name__)
         ok_schema = self.ensure_schema()
         vec, embed_ms = self.embed_query("โปรแกรมบัญชี บีซีเอไอแอคเคาท์ สต็อก โปรโมชัน", timeout_s=8.0)
         st = self.stats()
@@ -415,7 +513,7 @@ class BrainPgVectorStore:
             "port": self.port,
             "database": self.database,
             "model": self.embed_model,
-            "dim": EMBED_DIM,
+            "dim": self.embed_dim,
             "chunks": self._last_chunk_total,
             "notes": 0,
             "userChunks": 0,

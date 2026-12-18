@@ -78,9 +78,13 @@ def point_words(m):
     return m[0]
 
 
+_ORDINAL_PREFIXES = ("รอบ", "ครั้ง", "ข้อ", "ล็อต", "แบบ", "ชนิด", "กลุ่ม", "รุ่น", "ขั้น", "บท", "ส่วน", "จุด", "ที่")
+
+
 def numbers(text):
     """Every number as plain digits; a lone digit only as a rate or amount, marked with its kind: "7#", "7#บาท"."""
     toks = []
+    ordinal_run = False
     # ร้อยละ N = % N, so its ร้อย is no 100; เรียบร้อย is a word, not 100; spaced/dashed 0xx phone digits are one number
     text = re.sub(r"เรียบร้อย", "เรียบ", thai_digit_to_arabic_digit(CODE.sub(" ", text)))
     text = re.sub(r"(?<!\d)0\d(?:[- ]?\d){7,8}(?!\d)", lambda m: re.sub(r"[- ]", "", m[0]), text)
@@ -88,13 +92,29 @@ def numbers(text):
     text = DIGIT_UNIT.sub(lambda m: f" {sum(Decimal(n.replace(',', '')) * int(UNIT[u]) for n, u in re.findall(rf'({NUM.pattern})\s*({"|".join(UNIT)})', m[0])):f} ", text)
     text = POINT.sub(point_words, text)
     # digits after จุด are pythainlp's own: สิบเอ็ดจุดหกเจ็ด came out 11.067 when the run went first (call 09:50)
-    text = DIGIT_RUN.sub(lambda m: m[0] if m.string[: m.start()].rstrip().endswith("จุด") else
-                         "".join(str(DIGIT_WORDS.index(w)) for w in re.findall("|".join(DIGIT_WORDS), m[0])), text)
+    # ordinal prefix (รอบสองหนึ่งชิ้น -> 2 1, never phone-style 21) stays space-separated so pythainlp parses counts safely
+    def _digit_run_sub(m):
+        prefix = m.string[: m.start()].rstrip()
+        if prefix.endswith("จุด"):
+            return m[0]
+        ds = [str(DIGIT_WORDS.index(w)) for w in re.findall("|".join(DIGIT_WORDS), m[0])]
+        if any(prefix.endswith(p) for p in _ORDINAL_PREFIXES):
+            return " " + " ".join(ds) + " "
+        return "".join(ds)
+
+    text = DIGIT_RUN.sub(_digit_run_sub, text)
     for tok in words_to_digits(text):
         tok = "0" if tok == "ศูนย์" else UNIT.get(tok, tok)  # and leaves a lone ศูนย์ / สิบ / พัน as a word
-        if toks and tok[:1].isdigit() and toks[-1][-1:].isdigit():
-            toks[-1] += tok  # digits read one by one are one number: สองศูนย์สามสิบ = 2030, a phone number
+        if tok[:1].isdigit():
+            if toks and toks[-1][-1:].isdigit() and not ordinal_run:
+                toks[-1] += tok  # digits read one by one are one number: สองศูนย์สามสิบ = 2030, a phone number
+            else:
+                prev_word = "".join(t for t in toks[-2:] if not t[:1].isdigit())
+                ordinal_run = any(prev_word.endswith(p) for p in _ORDINAL_PREFIXES)
+                toks.append(tok)
         else:
+            if tok.strip():
+                ordinal_run = False
             toks.append(tok)
     # สิบเอ็ดบาทหกสิบเจ็ดสตางค์ is the 11.67 calc gave, not 11 and 67: call 09:50 had a right answer cut twice
     plain = re.sub(rf"({NUM.pattern})\s*บาท\s*(\d{{1,2}})\s*สตางค์", lambda m: f"{m[1]}.{int(m[2]):02d}", " ".join(toks))
@@ -313,4 +333,5 @@ if __name__ == "__main__":
     assert not new_words("หักสามเปอร์เซ็นต์ครับ", "หัก 3%") and "เปอร์เซ็นต์" in new_words("หักสามเปอร์เซ็นต์ครับ", "หัก 3 บาท")
     assert not new_words("มีคิวรี่ความเคลื่อนไหวครับ", "SQL ความเคลื่อนไหว")
     assert unsourced("ติดต่อกลับที่เบอร์ศูนย์แปดหนึ่งสองสามสี่ห้าหกเจ็ดเก้าครับ", numbers("เบอร์ 081 234 5678 ครับ")) == {"0812345679"}
+    assert numbers("รอบสองหนึ่งชิ้นร้อยยี่สิบบาท รอบแรกหนึ่งชิ้นร้อยบาท") == {"120", "100"}
     print("grounding self-test OK")
