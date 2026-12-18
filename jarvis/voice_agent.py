@@ -244,6 +244,24 @@ PENDING_LANG_CONFIRM: dict[str, str] = {}  # webrtc_id -> detected other languag
 CALL_GREET_SENT_AT: dict[str, float] = {}  # webrtc_id -> monotonic ts when greeting/intro started (detect early barge-in)
 CALL_CUT_PLAYED: dict[str, tuple[float, set[str]]] = {}  # webrtc_id -> (ts, actually-played phrases) snapshotted at barge-in cut_off()
 CALL_LAST_BRAIN: dict[str, tuple[float, str, str]] = {}  # webrtc_id -> (ts, query, grounded brain snippet) for repeat turns
+CALL_LAST_SLUGS: dict[str, tuple[float, list[str]]] = {}  # webrtc_id -> (ts, pinned note slugs) for sticky follow-up context
+
+
+def _extract_note_slugs(texts: list[str] | tuple[str, ...]) -> list[str]:
+    """Extract unique note slugs returned in brain tool outputs while preserving rank order."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in texts or ():
+        if not t:
+            continue
+        for m in re.finditer(r"slug:\s*([\w.-]+)", str(t)):
+            slug = m.group(1)
+            if slug not in seen:
+                seen.add(slug)
+                out.append(slug)
+                if len(out) >= 3:
+                    return out
+    return out
 
 CALLER_PROFILES_PATH = os.path.join(C.SESSIONS_DIR, "caller_profiles.json")
 CALLER_PROFILES_LOCK = threading.Lock()
@@ -2434,14 +2452,62 @@ def dsml_calls(markup):
     return calls
 
 
-def deepseek_tokens(messages, calls, tools, choice=None, max_tokens=None, model=None):
+_COMPLEX_THINK_RE = re.compile(
+    r"(?:ถ้า(?:เป็น|เกิด|อยาก|จะ|มี|ลูกค้า|ซื้อ|ขาย|\d|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ)|"
+    r"กรณี(?:ที่)?|สมมติ|เปรียบเทียบ|ต่างกัน(?:ยังไง|อย่างไร)|อันไหนดีกว่า|เลือกแบบไหน|"
+    r"คำนวณ(?:ยังไง|อย่างไร)|ตั้ง(?:เป็น|ค่า|สูตร).*(?:ยังไง|อย่างไร)|ทำยังไง|วิธีตั้ง|เงื่อนไข)"
+)
+
+
+def _should_use_think_mode(
+    heard: str,
+    history: list[dict] | None = None,
+    *,
+    multi_pass: bool = False,
+    abstained: bool = False,
+    used_nearby: bool = False,
+) -> bool:
+    """Activate DeepSeek adaptive Think Mode only for complex, comparative, conditional, or fallback turns."""
+    if not getattr(C, "DEEPSEEK_THINK_ENABLED", True):
+        return False
+    if "deepseek" not in (getattr(C, "DEEPSEEK_MODEL", "") or "").lower():
+        return False
+    s = (heard or "").strip()
+    if not s or FAST_CHAT.match(s):
+        return False
+    return bool(multi_pass or abstained or used_nearby or _COMPLEX_THINK_RE.search(s))
+
+
+def deepseek_tokens(
+    messages,
+    calls,
+    tools,
+    choice=None,
+    max_tokens=None,
+    model=None,
+    *,
+    reasoning_effort="none",
+    reasoning_out=None,
+):
     """The boss on Ollama Cloud / DeepSeek (OpenAI-style SSE). A tool call arrives in pieces (id and name first,
     then bits of its JSON arguments), so calls are put together when the stream ends."""
-    body = {"model": model or C.DEEPSEEK_MODEL, "messages": messages, "stream": True, "temperature": C.LLM_TEMPERATURE,
-            "reasoning_effort": "none",  # disable reasoning: +seconds per turn
-            **({"max_tokens": int(max_tokens)} if max_tokens and int(max_tokens) > 0 else {}),
-            **({"tools": tools} if tools else {}),
-            **({"tool_choice": choice} if tools and choice else {})}  # "none", or a named tool
+    eff = str(reasoning_effort or "none").strip().lower()
+    if eff not in ("none", "low", "high", "max"):
+        eff = "none"
+    eff_max_tokens = int(max_tokens) if max_tokens and int(max_tokens) > 0 else None
+    if eff != "none":
+        think_floor = int(getattr(C, "LLM_PHONE_THINK_MAX_TOKENS", 1024) or 1024)
+        eff_max_tokens = max(eff_max_tokens or 0, think_floor)
+    body = {
+        "model": model or C.DEEPSEEK_MODEL,
+        "messages": messages,
+        "stream": True,
+        "reasoning_effort": eff,
+        **({"temperature": C.LLM_TEMPERATURE} if eff == "none" else {}),
+        **({"max_tokens": eff_max_tokens} if eff_max_tokens else {}),
+        **({"tools": tools} if tools else {}),
+        **({"tool_choice": choice} if tools and choice else {}),  # "none", or a named tool
+    }
     parts, held, markup = {}, "", ""  # held: a tail that may be the start of DSML; markup: the DSML itself
     with DEEPSEEK.stream("POST", f"{C.DEEPSEEK_URL}/chat/completions", json=body, timeout=C.DEEPSEEK_TIMEOUT,
                       headers={"Authorization": f"Bearer {C.DEEPSEEK_API_KEY}"}) as r:
@@ -2449,8 +2515,11 @@ def deepseek_tokens(messages, calls, tools, choice=None, max_tokens=None, model=
         for line in r.iter_lines():
             if not line.startswith("data: ") or line == "data: [DONE]":
                 continue
-            for choice in json.loads(line[6:]).get("choices") or []:
-                delta = choice.get("delta") or {}
+            for ch in json.loads(line[6:]).get("choices") or []:
+                delta = ch.get("delta") or {}
+                if delta.get("reasoning_content"):
+                    if isinstance(reasoning_out, list):
+                        reasoning_out.append(delta["reasoning_content"])
                 for tc in delta.get("tool_calls") or []:
                     p = parts.setdefault(tc.get("index", 0), {"id": "", "name": "", "args": "", "extra_content": None})
                     fn = tc.get("function") or {}
@@ -2486,12 +2555,15 @@ def deepseek_tokens(messages, calls, tools, choice=None, max_tokens=None, model=
         calls.append(item)
 
 
-def llm_tokens(messages, calls, tools, choice=None, max_tokens=None, model=None):
+def llm_tokens(messages, calls, tools, choice=None, max_tokens=None, model=None, *, reasoning_effort="none", reasoning_out=None):
     """The boss on DeepSeek. If it fails before saying anything (network, quota, key) the caller hears BRAIN_DOWN,
     never a guess; half an answer already out just ends the turn."""
     spoke = False
     try:
-        for tok in deepseek_tokens(messages, calls, tools, choice, max_tokens=max_tokens, model=model):
+        for tok in deepseek_tokens(
+            messages, calls, tools, choice, max_tokens=max_tokens, model=model,
+            reasoning_effort=reasoning_effort, reasoning_out=reasoning_out,
+        ):
             spoke = spoke or bool(tok)
             yield tok
     except (httpx.HTTPError, ValueError, KeyError) as e:
@@ -2959,7 +3031,7 @@ _PHONE_INTENT_HINTS = (
     (re.compile(r"(?!.*รายงาน)(?:(?:ฟีเจอร์|feature|ระบบ|ฝั่ง).*(?:การขาย|ระบบขาย|ขายสินค้า|ออกบิล).*(?:มีอะไร|ทำอะไร|ใหม่|น่าสนใจ|บ้าง|ยังไง)?|(?:การขาย|ระบบขาย).*(?:มีอะไรใหม่|น่าสนใจ|ทำอะไรได้บ้าง|จุดเด่น))", re.I), "ระบบขาย BC Ai Account ทำอะไรได้บ้าง ภาพรวมระบบขายสินค้า ออกบิลขาย ใบกำกับภาษีขาย"),
     (re.compile(r"(?:เวอร์ชัน(?:ใหม่)?ล่าสุด|มีเวอร์ชัน(?:ใหม่|อะไร)|เวอร์ชัน(?:ใหม่)?อะไร)", re.I), "ภาพรวมจุดเด่น BC Ai Account และแนวทางเลือกระบบ 3 รุ่น Standard Professional Enterprise 15 ระบบ"),
     (re.compile(r"(?:ทำอะไรได้บ้าง|ฟีเจอร์(?:ของ|อะไร|หลัก|เด่น|ใหม่|เวอร์?ชั[น่]น?ใหม่)|ความสามารถ(?:เบื้องต้น|พื้นฐาน|ทั่วไป|คร่าวๆ|อะไร|ของโปรแกรม|ของระบบ|หลัก)|ช่วยงานอะไรได้บ้าง|เด่นตรงไหน|จุดเด่น(?:อะไร|ของ)|^(?:โปรแกรม)?\s*(?:BC\s*(?:Ai\s*)?Account|บีซี\s*(?:เอไอ\s*)?แอคเคาท์)\s*คืออะไร)", re.I), "ภาพรวมจุดเด่น BC Ai Account คืออะไร 15 ระบบ 3 รุ่น บัญชี สต็อก POS ภาษี"),
-    (re.compile(r"(?:โป(?:ร|้)?โม(?:เม)?ชั[น่]น?|โปโมชั[น่]น?|promotion|ซ[ืือ]{1,2}\S*แถ[บม]\S*|ของแถม)", re.I), "โปรโมชันอัตโนมัติ 10 รูปแบบ POS ซื้อครบแถม ซื้อคละชิ้นลดราคา เมนู 2015 กำหนดสูตรโปรโมชั่น"),
+    (re.compile(r"(?:โป(?:ร|้)?โม(?:เม)?ชั[น่]น?|โปโมชั[น่]น?|promotion|ซ[ืือ]{1,2}\S*แถ[บม]\S*|(?:\d+|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ|ครบ)\s*แถ[บม]\s*(?:\d+|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ|ฟรี)?|ของแถม)", re.I), "โปรโมชันอัตโนมัติ 10 รูปแบบ POS ซื้อครบแถม ซื้อคละชิ้นลดราคา เมนู 2015 กำหนดสูตรโปรโมชั่น ของแถมซื้อ 2026"),
     (re.compile(r"(?:เว[็็]?[บป]ไซ[ต์ต]{1,2}|เบอร์.*(?:ติดต่อ|ออฟฟิศ|สำนักงาน|บ้านเชียง)|เบลอออฟฟิศ|อยู่ที่ไหน|ที่ตั้ง.*(?:บริษัท|สำนักงาน|ออฟฟิศ)|เชียงใหม่.*อยู่(?:ที่)?ไหน|บ้านเชียง.*(?:อยู่|เบอร์|ติดต่อ|ออฟฟิศ)|บริษัท.*(?:ทำขึ้นมา|พัฒนา|ผลิต|สร้าง)|ใคร(?:เป็นคน)?(?:ทำ|พัฒนา|สร้าง))", re.I), "ช่องทางติดต่อ เว็บไซต์ เบอร์โทร LINE ที่ตั้งสำนักงานกรุงเทพ เชียงใหม่ บริษัท บ้านเชียงซอฟท์ BC Ai Solution"),
     (re.compile(r"(?:หลัง(?:จาก(?:ที่)?)?(?:ได้)?(?:ตกลง)?(?:รับ|ซื้อ|ใช้|สมัคร)โปรแกรม|เริ่ม(?:ต้น)?ใช้งาน|เตรียม(?:ตัว|ข้อมูล).*(?:บริษัท|ร้าน|โปรแกรม)|วันแรก|^(?:อยาก(?:จะ)?รู้|ต้องการ(?:รู้|ทราบ)|ขอรู้|ช่วยอธิบาย|แนะนำ|สอบถาม)?\s*(?:เรื่อง)?(?:การใช้งาน|วิธีใช้(?:งาน)?)(?:เบื้องต้น|ทั่วไป|ระบบ|โปรแกรม|\s*(?:BC|บีซี)(?:\s*(?:Ai|เอไอ))?\s*(?:Account|แอคเคาท์)?)?\s*(?:หน่อย|ได้ไหม|ได้มั้ย|ครับ|ค่ะ|คะ)?[\s.!?…]*$)", re.I), "วันแรกที่เริ่มใช้ BC Ai Account เช็กลิสต์ตั้งค่า 7 ขั้นตอน ขั้นตอนเริ่มต้นใช้งาน"),
     (re.compile(r"(?:ฟรี(?:ศูนย์|0)?บาท.*(?:ได้เงิน|กำไร|รายได้|ยังไง|ทำไม|ค่าใช้จ่าย)|Starter.*(?:ฟรี|จำกัด|ต่าง))", re.I), "ราคาซื้อขาด BC Ai Account 3 รุ่น มีรุ่นฟรีไหม Starter เงื่อนไข"),
@@ -3878,6 +3950,8 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         # every BC answer; asked by how-words only, "แล้วต้นทุนแบบไฟโฟล่ะ" got no calc and every example row was cut
         read, query = False, ""
         used_nearby_only = False
+        multi_pass_used = False
+        abstained = False
         if "web_search" in tools and LATEST_ASK.search(heard):  # changes daily: only a fresh search may answer it
             if on_phone() and (wait := _pick_wait_filler(active_lang)):
                 yield bot_out(wait[0], wait[1], lead=0.05, filler=True)
@@ -3912,9 +3986,11 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                 # while search planner / quick_answer + DeepSeek + TTS run behind the filler audio!
                 if wait := _pick_wait_filler(active_lang):
                     yield bot_out(wait[0], wait[1], lead=0.05, filler=True)
+                did_planner = False
                 if stay_topic:
                     qs = [stay_topic]
                 elif _needs_search_planner(heard, alt_heard, history):
+                    did_planner = True
                     planned_q, _ = search_words(history, heard, alt_heard=alt_heard, allow_sync=False)
                     if planned_q:
                         log.info("SEARCH-PLANNER: %s -> %s", masked(heard), masked(planned_q))
@@ -3924,6 +4000,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                 else:
                     qs = _build_phone_fallback_queries(heard, [], history) or [heard]
             else:
+                did_planner = True
                 wording = search_words(history, heard) if not stay_topic else (heard, None)
                 qs = [stay_topic] if stay_topic else swarm_queries(wording[0], heard, history)
             query = " | ".join(qs)
@@ -4011,6 +4088,44 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             has_nearby = "[ข้อมูลใกล้เคียงจากคลังความรู้ BC" in " ".join(texts)
             ctx_topic = _extract_recent_topic(history)
             topic_switched = _is_explicit_topic_switch(heard)
+            # Multi-Pass Retrieval: when Pass-1 abstained/missed, reformulate via AI planner and anchor on active call slugs
+            if (abstained or not read) and BRAIN_MIRROR.ready:
+                if phone_mode and not did_planner and heard:
+                    planned2, _ = search_words(history, heard, alt_heard=alt_heard, allow_sync=True)
+                    if planned2:
+                        p2_hints = _expand_phone_intent_queries(planned2)
+                        p2_q = p2_hints[0] if p2_hints else planned2
+                        log.info("MULTI-PASS-RETRIEVAL (pass2-planner): %s -> %s", masked(heard), masked(p2_q))
+                        ans2 = BRAIN_MIRROR.quick_answer(
+                            p2_q,
+                            audience=zone.get("audience", "user"),
+                            mode="ultra",
+                            max_chars=2200,
+                            include_media=False,
+                        )
+                        if ans2 and not _is_brain_abstain(ans2):
+                            calls = [("quick_answer", {"question": p2_q, **zone})]
+                            texts = [ans2]
+                            qa_text = ans2
+                            abstained = False
+                            read = True
+                            multi_pass_used = True
+                if (abstained or not read) and cid and not topic_switched:
+                    sticky_entry = CALL_LAST_SLUGS.get(cid)
+                    if sticky_entry and (time.monotonic() - sticky_entry[0]) <= 300.0 and sticky_entry[1]:
+                        sticky_slugs = sticky_entry[1][:2]
+                        sticky_txt = BRAIN_MIRROR.batch_read(
+                            slugs=sticky_slugs,
+                            audience=zone.get("audience", "user"),
+                            query=f"{heard} {ctx_topic}".strip(),
+                            max_chars_per_note=1200,
+                        )
+                        if sticky_txt and not _is_brain_abstain(sticky_txt):
+                            log.info("MULTI-PASS-RETRIEVAL (sticky-slugs): slugs=%s", sticky_slugs)
+                            calls.append(("sticky_topic_note", {}))
+                            texts.append(f"[ข้อมูลต่อเนื่องจากเรื่องที่กำลังคุยในสายนี้]\n{sticky_txt}")
+                            has_nearby = True
+                            multi_pass_used = True
             if abstained and phone_mode:
                 m_cos = re.search(r"cosine=([0-9.]+)", qa_text or "")
                 m_slug = re.search(r"-\s+([a-z0-9._-]+)\s+\(", qa_text or "")
@@ -4079,6 +4194,13 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                         if now_m - ts > 600:
                             CALL_LAST_BRAIN.pop(k, None)
                 CALL_LAST_BRAIN[cid] = (now_m, query, found[:2200])
+                pinned_slugs = _extract_note_slugs(texts)
+                if pinned_slugs:
+                    if len(CALL_LAST_SLUGS) > 128:
+                        for k, (ts, _) in list(CALL_LAST_SLUGS.items()):
+                            if now_m - ts > 600:
+                                CALL_LAST_SLUGS.pop(k, None)
+                    CALL_LAST_SLUGS[cid] = (now_m, pinned_slugs)
             topic_pin_hint = _build_topic_pin_hint(heard, history)
             target_cue = _build_answer_target_cue(heard) if phone_mode else ""
             prefix_hints = "\n".join(x for x in (target_cue, topic_pin_hint) if x)
@@ -4157,8 +4279,17 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
             turn["voiced"] = True
             yield bot_out(ask, speak(ask), lead=0.18)
         max_rounds = C.SIP_MAX_TOOL_ROUNDS if phone_mode_turn else C.MAX_TOOL_ROUNDS
+        use_think = _should_use_think_mode(
+            heard,
+            history,
+            multi_pass=multi_pass_used,
+            abstained=abstained,
+            used_nearby=used_nearby_only,
+        )
+        turn_effort = getattr(C, "DEEPSEEK_THINK_EFFORT", "low") if use_think else "none"
         for rnd in range(0 if ask else max_rounds + 1):
             calls = []
+            reasoning_buf: list[str] = []
             # what the judge may accept: this turn's question, prefetch and tool results, earlier turns, and what
             # load_workers said is true of this setup (Google not connected, the team); fixed within a round so
             # the judge's calls share DeepSeek's cached prefix
@@ -4185,9 +4316,18 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                 choice,
                 max_tokens=turn_max_tokens,
                 model=turn_model,
+                reasoning_effort=turn_effort,
+                reasoning_out=reasoning_buf,
             )
             said_before, mark = len(said), time.perf_counter()  # mark: where each phrase's own time starts
             words, shown, side = beside(tokens, screen, known, sources, turn, stop)
+            if reasoning_buf:
+                log.info(
+                    "THINK-MODE (effort=%s, rc=%d chars, multi_pass=%s)",
+                    turn_effort,
+                    sum(len(x) for x in reasoning_buf),
+                    multi_pass_used,
+                )
             for chunk in chunk_sentences(words, min_chars=18 if phone_mode_turn else 20, max_chars=150 if phone_mode_turn else 140):
                 if C.SILENT_MARK in chunk:  # the words were for someone else in the room: no answer at all
                     log.info("not said to the secretary: no answer")
@@ -4293,14 +4433,20 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                 calls, turn["cut_open"] = [{"id": "general", "name": "general_knowledge", "args": {"question": heard}}], False
             if not calls:
                 break
-            messages.append({"role": "assistant", "content": " ".join(said[said_before:]), "tool_calls": [
-                {
-                    "id": c["id"],
-                    "type": "function",
-                    "function": {"name": c["name"], "arguments": json.dumps(c["args"], ensure_ascii=False)},
-                    **({"extra_content": c["extra_content"]} if c.get("extra_content") else {}),
-                }
-                for c in calls]})
+            messages.append({
+                "role": "assistant",
+                "content": " ".join(said[said_before:]),
+                **({"reasoning_content": "".join(reasoning_buf)} if reasoning_buf else {}),
+                "tool_calls": [
+                    {
+                        "id": c["id"],
+                        "type": "function",
+                        "function": {"name": c["name"], "arguments": json.dumps(c["args"], ensure_ascii=False)},
+                        **({"extra_content": c["extra_content"]} if c.get("extra_content") else {}),
+                    }
+                    for c in calls
+                ],
+            })
             texts = yield from dispatch([(c["name"], c["args"]) for c in calls], said, turn, tools)
             messages += [{"role": "tool", "tool_call_id": c["id"], "content": text} for c, text in zip(calls, texts)]
             known |= grounding.numbers(" ".join(texts))
@@ -5261,6 +5407,10 @@ def make_app(stream, public=False):
                 if (not ans or _is_brain_abstain(ans)) and effective_q != q:
                     ans = BRAIN_MIRROR.quick_answer(
                         q, audience="user", mode="ultra", max_chars=min(2400, max_chars + 450), include_media=False
+                    )
+                if (not ans or _is_brain_abstain(ans)) and recent_ctx and not _is_explicit_topic_switch(q):
+                    ans = BRAIN_MIRROR.quick_answer(
+                        recent_ctx, audience="user", mode="ultra", max_chars=min(2400, max_chars + 450), include_media=False
                     )
                 if ans and not _is_brain_abstain(ans):
                     return {"ok": True, "found": True, "source": "brain_mirror", "content": _compact_local(ans)}
