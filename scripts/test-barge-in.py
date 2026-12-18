@@ -632,7 +632,7 @@ def check_real_call_fh2qh_etax_voice_closing_and_reg():
         "_CALL_META_ASK_RE", "_CLOSING_ONLY_RE", "_BOILERPLATE_CTX_RE",
         "_REPEAT_PREV_ANSWER_RE", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail",
         "_STANDALONE_TOPIC_RE", "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE",
-        "_CONTINUATION_HINT_RE", "_EXPLICIT_TOPIC_SWITCH_RE", "_is_explicit_topic_switch",
+        "_CONTINUATION_HINT_RE", "_EXPLICIT_TOPIC_SWITCH_RE", "_is_explicit_topic_switch", "_TOPIC_FAMILY_RES",
         "_stt_ears_diverge", "_extract_recent_topic", "_is_non_search_phone_turn",
         "_build_phone_fallback_queries",
     }

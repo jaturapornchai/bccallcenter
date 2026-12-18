@@ -3124,7 +3124,7 @@ def _decompose_multi_angle_queries(heard: str, ctx_topic: str = "") -> list[str]
     if not s:
         return []
     ctx = _normalize_bc_stt_typos(ctx_topic)
-    use_ctx = bool(ctx and not _is_explicit_topic_switch(s))
+    use_ctx = bool(ctx and not _is_explicit_topic_switch(s, ctx))
     combined = f"{s} {ctx}".strip() if use_ctx else s
 
     angles: list[str] = []
@@ -3414,6 +3414,24 @@ _CONTINUATION_HINT_RE = re.compile(
     r"(?:ต่อเลย|เล่าต่อ|อธิบายต่อ|คุยต่อ|แล้วยังไง|แล้วต้อง|แล้วถ้า|แล้วมัน|มันทำ|อันนั้น|อันนี้|เรื่องนี้|เรื่องเดิม|"
     r"กี่แบบ|กี่สูตร|กี่วิธี|ตั้งค่ายังไง|ตั้งค่าตรงไหน|ทำยังไง|กดตรงไหน|เข้าเมนูไหน|รายละเอียด|ตัวอย่าง|เพิ่มเติม)"
 )
+# Topic families (from _STANDALONE_TOPIC_RE and the phone intent hints). A "แล้ว..." follow-up that names only families the
+# recent context lacks opens a new topic (live call t8o1y: delivery GPS right after a phone-count question); one sharing a
+# family stays in the caller's scenario ("แล้วต้นทุนจะคิดยังไง" after selling before buying). Ambiguous words (ราคา, สาขา,
+# ไลน์, บาร์โค้ด...) are left out on purpose: a turn with no family word keeps the scenario.
+_TOPIC_FAMILY_RES = tuple(re.compile(p, re.I) for p in (
+    r"เบอร์โทร|กี่เบอร์|กี่เบิร์|เว็บไซต์|เว็ปไซต์|เวบไซต์|ออฟฟิศ|ติดต่อกลับ",  # phone numbers & contact
+    r"แพ็กเกจ|ทดลองใช้|ยูเซอร์",  # packages & users
+    r"เวอร์ชั[นน่]|โปรแกรมเก่า|โประแก็มเก่า|ห้าจุดห้า|ติดตั้ง|คลาวด์",  # versions, install, cloud
+    r"pos(?![a-z])|พีโอเอส|โป(?:ร|้)?โม(?:เม)?ชั[น่]น?|โปโมชั[น่]น?|promotion|พักบิล|พักบิน|ส่วนลด|คูปอง",  # POS & promotions
+    r"อีแท[็๊]?[กค]|e-?tax|ใบกำกับภาษีอิเล็กทรอนิกส์",  # e-Tax
+    r"ขนส่ง|ขนทรง|ที่อยู่จัดส่ง|ที่อยู่จากส่ง|ที่อยู่จะส่ง|พิกัด|ดาวเทียม|gps|จีพีเอส",  # delivery & location
+    r"เก็บรูป|รูปภาพ|รูปสินค้า|แนบรูป|แนบไฟล์|กี่รูป",  # images & attachments
+    r"ต้นทุน|fifo|lifo|fefo|คลังสินค้า|คังสินค้า|สต[็๊]อก|โลเคชั่น|ขายต่ำกว่าทุน|ขายก่อน(?:ซื้อ|รับ)|โป๊ะ",  # stock & costing
+    r"ต่างประเทศ|นำเข้า|ศุลกากร|อัตราแลกเปลี่ยน|อัตราแรกเปลี่ยน|สกุลเงิน|ต้นทุนแฝง",  # foreign trade & landed cost
+    r"แต้ม|สมาชิก",  # member points
+    r"เงินสด|ธนาคาร",  # cash & bank
+    r"ทะเบียนลูก|ลูกหนี้|เจ้าหนี้",  # receivables & payables
+))
 _BRAIN_MISS_LOG_PATH = os.path.join(os.path.dirname(C.BASE_DIR), "data", "brain-miss-log.jsonl")
 _BRAIN_MISS_LOCK = threading.Lock()
 
@@ -3459,7 +3477,8 @@ def _record_brain_miss(
         pass
 
 
-def _is_explicit_topic_switch(heard: str) -> bool:
+def _is_explicit_topic_switch(heard: str, ctx: str = "") -> bool:
+    """True when the caller leaves the topic so far; ctx = the recent topic/turns a follow-up would be anchored to."""
     s = (heard or "").strip()
     if not s:
         return False
@@ -3468,15 +3487,20 @@ def _is_explicit_topic_switch(heard: str) -> bool:
     if len(s) >= 8 and re.search(r"(?:กี่ระบบ|มีระบบอะไรบ้าง|กี่เมนู|กี่โมดูล)", s):
         return True
     # Follow-up openings ("แล้วต้นทุนจะคิดยังไง", "แล้วถ้ามีการโป๊ะสินค้า...", "ส่วนภาษี...") continue the caller's scenario
-    # UNLESS the caller explicitly introduces a new module/system ("แล้วระบบลูกหนี้...", "แล้ว AI มีบทบาท...") or a new business vertical.
-    if _FOLLOWUP_START_RE.match(s) and not re.search(
-        r"(?:ระบบ(?:ลูกหนี้|เจ้าหนี้|ขาย|ซื้อ|สต[็๊อ]?[กค]|คลัง|บัญชี|ภาษี|เงินเดือน|สินทรัพย์|ขนส่ง|สมาชิก|ผลิต|POS|CRM)|"
-        r"(?:\bAI\b|เอไอ).*(?:บทบาท|ทำอะไร|ช่วยอะไร|เชื่อม|ยังไง|อย่างไร)|"
-        r"^(?:แล้ว)?\s*ถ้า(?:ผม|เรา|ลูกค้า|กิจการ)?\s*เป็น(?:ร้าน|ธุรกิจ|บริษัท|อู่|คลินิก|โรงงาน|มือถือ|คอม))",
-        s,
-        re.I,
-    ):
-        return False
+    # UNLESS the caller explicitly introduces a new module/system ("แล้วระบบลูกหนี้...", "แล้ว AI มีบทบาท...") or a new business
+    # vertical ("แล้วถ้าผมเป็นร้านขายยา..."), or names only topic families the recent context lacks (_TOPIC_FAMILY_RES).
+    if _FOLLOWUP_START_RE.match(s):
+        if re.search(
+            r"(?:ระบบ(?:ลูกหนี้|เจ้าหนี้|ขาย|ซื้อ|สต[็๊อ]?[กค]|คลัง|บัญชี|ภาษี|เงินเดือน|สินทรัพย์|ขนส่ง|สมาชิก|ผลิต|POS|CRM)|"
+            r"(?:\bAI\b|เอไอ).*(?:บทบาท|ทำอะไร|ช่วยอะไร|เชื่อม|ยังไง|อย่างไร)|"
+            r"^(?:แล้ว)?\s*ถ้า(?:ผม|เรา|ลูกค้า|กิจการ)?\s*เป็น(?:ร้าน|ธุรกิจ|บริษัท|อู่|คลินิก|โรงงาน|มือถือ|คอม))",
+            s,
+            re.I,
+        ):
+            return True
+        new_fams = {i for i, fam in enumerate(_TOPIC_FAMILY_RES) if fam.search(s)}
+        old_fams = {i for i, fam in enumerate(_TOPIC_FAMILY_RES) if fam.search(ctx or "")}
+        return bool(new_fams and old_fams and not new_fams & old_fams)
     return len(s) >= 14 and bool(_STANDALONE_TOPIC_RE.search(s))
 
 
@@ -3485,7 +3509,7 @@ def _build_topic_pin_hint(heard: str, history: list[dict]) -> str:
     if not history:
         return ""
     s = (heard or "").strip()
-    if not s or _is_explicit_topic_switch(s):
+    if not s:
         return ""
     recent_user_turns: list[str] = []
     for m in reversed(history):
@@ -3499,7 +3523,7 @@ def _build_topic_pin_hint(heard: str, history: list[dict]) -> str:
         if len(recent_user_turns) >= 2:
             break
     ctx = " → ".join(reversed(recent_user_turns)) if recent_user_turns else _extract_recent_topic(history)
-    if not ctx:
+    if not ctx or _is_explicit_topic_switch(s, ctx):
         return ""
     return (
         f"กฎอ่านเจตนาและตอบต่อเนื่อง: บริบทที่ลูกค้าเพิ่งเล่า/ถามต่อเนื่องคือ \"{ctx}\" "
@@ -3536,8 +3560,9 @@ def _build_phone_fallback_queries(heard: str, alt_heard: list[str], history: lis
         return []
     # Pin recent topic context ONLY when the caller has NOT introduced a standalone new topic/attribute
     ctx_anchor = ""
+    recent_topic = _extract_recent_topic(history) if history else ""
     sw_fn = globals().get("_is_explicit_topic_switch")
-    topic_switched = bool(sw_fn(base)) if callable(sw_fn) else (len(base) >= 14 and bool(_STANDALONE_TOPIC_RE.search(base)))
+    topic_switched = bool(sw_fn(base, recent_topic)) if callable(sw_fn) else (len(base) >= 14 and bool(_STANDALONE_TOPIC_RE.search(base)))
     short_topic_clarifier = bool(not topic_switched and len(base) <= 13 and _STANDALONE_TOPIC_RE.search(base))
     cont_re = globals().get("_CONTINUATION_HINT_RE")
     wants_continuity = (
@@ -3547,8 +3572,8 @@ def _build_phone_fallback_queries(heard: str, alt_heard: list[str], history: lis
         or bool(cont_re and cont_re.search(base))
         or _is_incomplete_thai_tail(base)
     )
-    if history and not topic_switched and wants_continuity:
-        ctx_anchor = _extract_recent_topic(history)
+    if recent_topic and not topic_switched and wants_continuity:
+        ctx_anchor = recent_topic
     base_q = base[-120:].strip() if len(base) > 120 else base
     queries: list[str] = []
     if short_topic_clarifier and ctx_anchor and ctx_anchor not in base:
@@ -4060,7 +4085,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
         elif heard:  # Auto Swarm: fan out multi-angle BC brain + local docs searches in parallel, then read top notes in parallel
             phone_mode = on_phone()
             ctx_topic = _extract_recent_topic(history)
-            topic_switched = _is_explicit_topic_switch(heard)
+            topic_switched = _is_explicit_topic_switch(heard, ctx_topic)
             decomposed = _decompose_multi_angle_queries(heard, "" if topic_switched else ctx_topic)
             if phone_mode:
                 # Play instant pre-rendered "please hold" cue (0ms) so the caller immediately knows the line is live
@@ -4172,7 +4197,7 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                 read = any(n in ("read_note", "batch_read") for n, _ in calls)
             has_nearby = "[ข้อมูลใกล้เคียงจากคลังความรู้ BC" in " ".join(texts)
             ctx_topic = _extract_recent_topic(history)
-            topic_switched = _is_explicit_topic_switch(heard)
+            topic_switched = _is_explicit_topic_switch(heard, ctx_topic)
             # Multi-Pass Retrieval: when Pass-1 abstained/missed, reformulate via AI planner and anchor on active call slugs
             if (abstained or not read) and BRAIN_MIRROR.ready:
                 if phone_mode and not did_planner and heard:
@@ -5474,7 +5499,8 @@ def make_app(stream, public=False):
 
         # 0) Local 0ms intent & continuity query builder (combines recent caller scenario when follow-up)
         effective_q = q
-        if recent_ctx and not _is_explicit_topic_switch(q):
+        keep_ctx = bool(recent_ctx) and not _is_explicit_topic_switch(q, recent_ctx)
+        if keep_ctx:
             combined = f"{q} {recent_ctx}".strip()
             intent_hints = _expand_phone_intent_queries(q) or _expand_phone_intent_queries(combined)
             effective_q = intent_hints[0] if intent_hints else combined[:180]
@@ -5498,7 +5524,7 @@ def make_app(stream, public=False):
         if BRAIN_MIRROR.ready:
             try:
                 angles = _decompose_multi_angle_queries(
-                    q, recent_ctx if not _is_explicit_topic_switch(q) else ""
+                    q, recent_ctx if keep_ctx else ""
                 )
                 ans = ""
                 if len(angles) >= 2:
@@ -5514,7 +5540,7 @@ def make_app(stream, public=False):
                     ans = BRAIN_MIRROR.quick_answer(
                         q, audience="user", mode="ultra", max_chars=min(2400, max_chars + 450), include_media=False
                     )
-                if (not ans or _is_brain_abstain(ans)) and recent_ctx and not _is_explicit_topic_switch(q):
+                if (not ans or _is_brain_abstain(ans)) and keep_ctx:
                     ans = BRAIN_MIRROR.quick_answer(
                         recent_ctx, audience="user", mode="ultra", max_chars=min(2400, max_chars + 450), include_media=False
                     )

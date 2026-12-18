@@ -30,6 +30,7 @@ TARGET_NAMES = {
     "_EXPLICIT_TOPIC_SWITCH_RE",
     "_FOLLOWUP_START_RE",
     "_is_explicit_topic_switch",
+    "_TOPIC_FAMILY_RES",
     "_INCOMPLETE_TAIL_RE",
     "_is_incomplete_thai_tail",
     "_DANGLING_FRAGMENT_RE",

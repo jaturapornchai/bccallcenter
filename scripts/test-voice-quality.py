@@ -13,6 +13,7 @@ import ast
 import concurrent.futures
 import json
 import logging
+import os
 import re
 import sys
 import tempfile
@@ -54,6 +55,7 @@ def load_symbols(module_names, class_names=None, extra_scope=None):
     quiet.propagate = False
     scope = {
         "json": json,
+        "os": os,
         "re": re,
         "np": np,
         "time": time,
@@ -340,8 +342,13 @@ def test_legacy_mcp_tools_hidden_from_llm_when_fast_tools_present():
 def test_config_and_source_invariants():
     assert C.SIP_MAX_TOOL_ROUNDS == 2
     assert C.SIP_MIN_TURN_SPEECH_S == 0.15
-    assert "ollama.com" in C.DEEPSEEK_URL, f"expected Ollama Cloud URL, got {C.DEEPSEEK_URL}"
-    assert "deepseek" in C.DEEPSEEK_MODEL.lower(), f"expected DeepSeek model on Ollama Cloud, got {C.DEEPSEEK_MODEL}"
+    # The LLM endpoint is an env choice (jarvis/config.py:63-70): JARVIS_LLM_BASE_URL + key wins, else Ollama Cloud /v1.
+    if C._JARVIS_LLM_BASE and C._JARVIS_LLM_KEY:
+        assert C.DEEPSEEK_URL == C._JARVIS_LLM_BASE, f"JARVIS_LLM_BASE_URL must win, got {C.DEEPSEEK_URL}"
+        assert C.DEEPSEEK_MODEL == (C._JARVIS_LLM_MODEL or "gemini-3.1-flash-lite"), f"got {C.DEEPSEEK_MODEL}"
+    else:
+        assert C.DEEPSEEK_URL.startswith(C.OLLAMA_BASE_URL) and C.DEEPSEEK_URL.endswith("/v1"), f"got {C.DEEPSEEK_URL}"
+        assert C.DEEPSEEK_MODEL == C.OLLAMA_MODEL, f"got {C.DEEPSEEK_MODEL}"
     src = SOURCE.read_text(encoding="utf-8")
     assert "repetition_penalty=1.15" in src
     assert "no_repeat_ngram_size=3" in src
@@ -383,8 +390,8 @@ def test_incomplete_tail_and_phone_fallback_queries():
     scope = load_symbols({
         "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_FOLLOWUP_START_RE",
         "_VAGUE_FOLLOWUP_RE", "_stt_ears_diverge", "_PHONE_INTENT_HINTS",
-        "_expand_phone_intent_queries", "_STANDALONE_TOPIC_RE", "_BOILERPLATE_CTX_RE",
-        "_extract_recent_topic", "_build_phone_fallback_queries", "BC_STT_PROMPT",
+        "_expand_phone_intent_queries", "_normalize_bc_stt_typos", "_STANDALONE_TOPIC_RE", "_BOILERPLATE_CTX_RE",
+        "_extract_recent_topic", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_build_phone_fallback_queries", "BC_STT_PROMPT",
     })
     incomplete = scope["_is_incomplete_thai_tail"]
     fallback = scope["_build_phone_fallback_queries"]
@@ -407,7 +414,7 @@ def test_incomplete_tail_and_phone_fallback_queries():
 
     # Plan invariants
     assert C.SIP_PAUSE_SILENCE_S == 0.55
-    assert C.SIP_INCOMPLETE_PAUSE_S == 0.95
+    assert C.SIP_INCOMPLETE_PAUSE_S == 1.35  # raised from 0.95 in 9e5bc44 (jarvis/config.py:345)
     assert "รายงาน" in scope["BC_STT_PROMPT"]
     src = SOURCE.read_text(encoding="utf-8")
     assert "max_chars=150 if phone_mode_turn" in src
@@ -431,26 +438,32 @@ def test_first_call_ai_intro_name_capture_and_callback_confirm():
     intro = scope["FILLER_TEXT"]["phone_intro"]
     extract = scope["_extract_caller_name_py"]
 
-    for kw in ("เอไอ", "บีซีเอไอแอคเคาท์", "โทรกลับ", "ชื่อ"):
+    for kw in ("เอไอ", "บีซีเอไอแอคเคาท์", "โทรกลับ"):
         assert kw in intro, f"phone_intro missing required info {kw!r}: {intro!r}"
+    # 49f288b ("stop per-turn name nagging") took the name question out of the intro (jarvis/voice_agent.py:1811)
+    assert "ชื่ออะไร" not in intro, f"phone_intro must not ask the caller's name: {intro!r}"
     assert "พนักงานจริง" not in intro, f"autonomous AI intro must not volunteer human agent handoff: {intro!r}"
     assert "อัตโนมัติ" in C.PHONE_PROMPT and "ไม่ต้องใช้คนรับสาย" in C.PHONE_PROMPT
 
+    # The name is now asked once, later, by the LLM (jarvis/config.py:109, jarvis/voice_agent.py:4755): the reply to
+    # that question is what must be captured, so use the bot's old name question as the asked-context.
+    ask_name = "ไม่ทราบว่าขอเรียกคุณชื่ออะไรดีครับ"
     for raw_reply, want in (
         ("แบงค์ครับ", "แบงค์"),
         ("ผมแบงค์ครับ", "แบงค์"),
         ("พี่ต่ายค่ะ", "ต่าย"),
         ("คุณสมชายครับ", "สมชาย"),
     ):
-        got, _ = extract(raw_reply, intro)
-        assert got == want, f"extract({raw_reply!r}, intro) -> {got!r}, want {want!r}"
+        got, _ = extract(raw_reply, ask_name)
+        assert got == want, f"extract({raw_reply!r}, ask_name) -> {got!r}, want {want!r}"
 
     for bad_reply in ("และ", "ครับ", "โอเค"):
-        got, _ = extract(bad_reply, intro)
-        assert got == "", f"extract({bad_reply!r}, intro) must stay empty, got {got!r}"
+        got, _ = extract(bad_reply, ask_name)
+        assert got == "", f"extract({bad_reply!r}, ask_name) must stay empty, got {got!r}"
 
     assert ("เบอร์นี้" in C.PHONE_PROMPT or "เบอร์ที่โทรเข้ามานี้" in C.PHONE_PROMPT) and "เบอร์อื่น" in C.PHONE_PROMPT
-    assert "ขอชื่อลูกค้าให้สำเร็จ" in C.PHONE_PROMPT
+    # 96068fd replaced "must get the name" with "ask politely once, at the right moment" (no nagging)
+    assert "ขอทราบชื่ออย่างสุภาพแค่ครั้งเดียว" in C.PHONE_PROMPT
     assert "ต้องการให้โทรกลับเรื่องอะไร" in C.PHONE_PROMPT
     assert "ห้ามถามเรื่องโทรกลับ" in C.PHONE_PROMPT
     assert "บีซีแอคเคาท์เวอร์ชันเก่า" in C.PHONE_PROMPT and "บีซีเอไอแอคเคาท์" in C.PHONE_PROMPT
@@ -655,7 +668,7 @@ def test_vault_mirror_intent_expander_planner_and_ice_filter():
 
     scope = load_symbols({
         "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE", "_stt_ears_diverge",
-        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries",
+        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_normalize_bc_stt_typos",
         "_needs_search_planner", "_filter_bindable_ice_addresses",
     })
     needs = scope["_needs_search_planner"]
@@ -687,9 +700,9 @@ def test_log_and_audio_6_improvements():
         "_STT_DOMAIN_FIX_RE", "_prefer_openthai_domain",
         "_URL_LINE_TTS_RULES", "_THAI_TERMS", "_TERM_RE", "_TERM_MAP", "_LETTER_TH", "_thai_pronounce",
         "_phone_grounding_numbers", "_NON_SEARCH_STRIP_RE", "_CB_INTENT_ONLY_RE", "_REAL_Q_OR_PRODUCT_RE",
-        "_CALL_META_ASK_RE", "_CLOSING_ONLY_RE", "_BOILERPLATE_CTX_RE", "_extract_recent_topic",
+        "_CALL_META_ASK_RE", "_CLOSING_ONLY_RE", "_BOILERPLATE_CTX_RE", "_extract_recent_topic", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail",
         "_is_non_search_phone_turn", "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE", "_stt_ears_diverge",
-        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_STANDALONE_TOPIC_RE", "_build_phone_fallback_queries",
+        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_normalize_bc_stt_typos", "_STANDALONE_TOPIC_RE", "_build_phone_fallback_queries",
         "FILLER_TEXT", "LEAD_PROMISE",
     }, extra_scope={
         "LANG_SWITCHED_ACK": {"th": "th", "en": "en"},
@@ -734,7 +747,7 @@ def test_log_and_audio_6_improvements():
     # 6. URL/LINE TTS pronunciation, barge-in thresholds, 4 tiers prompt & Next-Action 404
     pron = scope["_thai_pronounce"]("ดูที่ www.bcaccount.com หรือไลน์ @bcaccount")
     assert "ดอท คอม" in pron and "แอด บี ซี แอค เคานต์" in pron
-    assert C.SIP_BARGE_MIN_DBFS == -31.0
+    assert C.SIP_BARGE_MIN_DBFS == -27.5  # raised from -31.0 in efc8c5a (jarvis/config.py:351)
     assert C.SIP_EARLY_STT_SILENCE_S == 0.35
     assert "ให้เอ่ยชื่อรุ่นที่มีในผลค้นให้ครบทุกชื่อ" in C.PHONE_PROMPT
     assert 'req.headers["next-action"]' in (ROOT / "server.mjs").read_text(encoding="utf-8")
@@ -818,9 +831,9 @@ def test_abstain_nearby_fallback_zero_hallucination():
     s2 = load_symbols({
         "_NON_SEARCH_STRIP_RE", "_CB_INTENT_ONLY_RE", "_REAL_Q_OR_PRODUCT_RE",
         "_CALL_META_ASK_RE", "_CLOSING_ONLY_RE", "_BOILERPLATE_CTX_RE",
-        "_extract_recent_topic", "_is_non_search_phone_turn",
+        "_extract_recent_topic", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_is_non_search_phone_turn",
         "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE", "_stt_ears_diverge",
-        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_STANDALONE_TOPIC_RE",
+        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_normalize_bc_stt_typos", "_STANDALONE_TOPIC_RE",
         "_build_phone_fallback_queries", "TALK_WORDS",
     })
     assert s2["_is_non_search_phone_turn"]("ผมโทรหาคุณกี่รอบแล้วจำได้หรือเปล่า", "", []) is True
@@ -931,8 +944,8 @@ def test_wok98_log_5_improvements():
     s = load_symbols({
         "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_FOLLOWUP_START_RE",
         "_VAGUE_FOLLOWUP_RE", "_stt_ears_diverge", "_PHONE_INTENT_HINTS",
-        "_expand_phone_intent_queries", "_STANDALONE_TOPIC_RE", "_BOILERPLATE_CTX_RE",
-        "_extract_recent_topic", "_build_phone_fallback_queries", "BC_STT_PROMPT",
+        "_expand_phone_intent_queries", "_normalize_bc_stt_typos", "_STANDALONE_TOPIC_RE", "_BOILERPLATE_CTX_RE",
+        "_extract_recent_topic", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_build_phone_fallback_queries", "BC_STT_PROMPT",
     })
     assert s["_is_incomplete_thai_tail"]("แล้วถ้ามี") is True
     assert s["_is_incomplete_thai_tail"]("แล้วถ้าเป็นธุรกิจขายยางรถยนต์") is True
@@ -1065,8 +1078,8 @@ def test_voice_first_big_brain_and_zyx59_fixes():
         "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE", "_STANDALONE_TOPIC_RE",
         "_BOILERPLATE_CTX_RE", "_NON_SEARCH_STRIP_RE", "_CB_INTENT_ONLY_RE",
         "_REAL_Q_OR_PRODUCT_RE", "_CALL_META_ASK_RE", "_CLOSING_ONLY_RE",
-        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries",
-        "_stt_ears_diverge", "_extract_recent_topic", "_build_phone_fallback_queries",
+        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_normalize_bc_stt_typos",
+        "_stt_ears_diverge", "_extract_recent_topic", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_build_phone_fallback_queries",
         "_is_non_search_phone_turn",
     })
     hist = [
@@ -1122,8 +1135,8 @@ def test_topic_continuity_pinning_and_voice_exclude():
     scope = load_symbols({
         "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE", "_STANDALONE_TOPIC_RE",
         "_BOILERPLATE_CTX_RE", "_EXPLICIT_TOPIC_SWITCH_RE", "_CONTINUATION_HINT_RE",
-        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_stt_ears_diverge",
-        "_extract_recent_topic", "_is_explicit_topic_switch", "_build_topic_pin_hint",
+        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_normalize_bc_stt_typos", "_stt_ears_diverge",
+        "_extract_recent_topic", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_is_explicit_topic_switch", "_TOPIC_FAMILY_RES", "_build_topic_pin_hint",
         "_build_phone_fallback_queries",
     })
     hist = [
@@ -1133,7 +1146,8 @@ def test_topic_continuity_pinning_and_voice_exclude():
     # 1. Continuation questions must stay pinned to current topic (not jump topics)
     assert scope["_is_explicit_topic_switch"]("แล้วตั้งค่ายังไงมีกี่สูตรครับ") is False
     pin = scope["_build_topic_pin_hint"]("แล้วตั้งค่ายังไงมีกี่สูตรครับ", hist)
-    assert "โปรโมชั่น" in pin and "ห้ามตอบข้ามไปเรื่องอื่น" in pin, f"expected topic pin hint: {pin}"
+    # Wording became intent-first in ddcc63d (jarvis/voice_agent.py:3504-3508); the no-topic-jump rule is still in it
+    assert "โปรโมชั่น" in pin and "ตอบข้ามไป" in pin, f"expected topic pin hint: {pin}"
     qs = scope["_build_phone_fallback_queries"]("แล้วต้องตั้งค่าตรงไหนบ้างครับ", [], hist)
     assert any("โปรโมชั่น" in q for q in qs), f"continuation query must carry pinned topic: {qs}"
 
@@ -1178,8 +1192,8 @@ def test_context_understanding_and_adaptive_search():
     scope = load_symbols({
         "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE", "_STANDALONE_TOPIC_RE",
         "_BOILERPLATE_CTX_RE", "_EXPLICIT_TOPIC_SWITCH_RE", "_CONTINUATION_HINT_RE",
-        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_stt_ears_diverge",
-        "_extract_recent_topic", "_is_explicit_topic_switch", "_build_phone_fallback_queries",
+        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_normalize_bc_stt_typos", "_stt_ears_diverge",
+        "_extract_recent_topic", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_is_explicit_topic_switch", "_TOPIC_FAMILY_RES", "_build_phone_fallback_queries",
         "ERROR_TROUBLESHOOT_ASK", "MENU_CODE_ASK",
     })
     hist_noise = [
@@ -1213,8 +1227,8 @@ def test_target_precision_and_t8o1y_fixes():
         "_STT_DOMAIN_FIX_RE", "_STT_EAR1_MISHEARD_RE", "_prefer_openthai_domain",
         "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE", "_STANDALONE_TOPIC_RE",
         "_BOILERPLATE_CTX_RE", "_EXPLICIT_TOPIC_SWITCH_RE", "_CONTINUATION_HINT_RE",
-        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_stt_ears_diverge",
-        "_extract_recent_topic", "_is_explicit_topic_switch", "_build_phone_fallback_queries",
+        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_normalize_bc_stt_typos", "_stt_ears_diverge",
+        "_extract_recent_topic", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_is_explicit_topic_switch", "_TOPIC_FAMILY_RES", "_build_phone_fallback_queries",
         "_TARGET_CUE_MAP", "_build_answer_target_cue",
     }, extra_scope={"sys": sys})
     prefer = scope["_prefer_openthai_domain"]
@@ -1264,6 +1278,42 @@ def test_target_precision_and_t8o1y_fixes():
             assert kw.lower() in ans.lower(), f"missing target fact {kw!r} for {q!r}: {ans[:400]}"
 
 
+def test_followup_keeps_caller_scenario():
+    """Pair of the t8o1y isolation case: the ddcc63d continuity rule (AGENTS.md) - a "แล้ว..." follow-up inside the caller's
+    scenario (average cost -> sell before buying -> "แล้วต้นทุนจะคิดยังไง") must carry that scenario into the search,
+    while an explicit module or business-type switch still drops it. The continuity half fails on ddcc63d^."""
+    scope = load_symbols({
+        "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE", "_STANDALONE_TOPIC_RE",
+        "_BOILERPLATE_CTX_RE", "_EXPLICIT_TOPIC_SWITCH_RE", "_CONTINUATION_HINT_RE",
+        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_normalize_bc_stt_typos", "_stt_ears_diverge",
+        "_extract_recent_topic", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_is_explicit_topic_switch", "_TOPIC_FAMILY_RES",
+        "_build_phone_fallback_queries", "_build_topic_pin_hint",
+    })
+    switch = scope["_is_explicit_topic_switch"]
+    fallback = scope["_build_phone_fallback_queries"]
+    hist = [
+        {"role": "user", "content": "ต้นทุนเฉลี่ยคิดยังไงครับ"},
+        {"role": "assistant", "content": "ต้นทุนเฉลี่ยเคลื่อนที่คิดใหม่ทุกครั้งที่รับสินค้าเข้าครับ"},
+        {"role": "user", "content": "ถ้าขายก่อนซื้อสต็อกจะติดลบไหมครับ"},
+        {"role": "assistant", "content": "ขายก่อนซื้อได้ครับ สต็อกจะติดลบชั่วคราว"},
+    ]
+    for follow_up in ("แล้วต้นทุนจะคิดยังไง", "แล้วถ้ามีการโป๊ะสินค้าต้นทุนจะเพี้ยนไหม"):
+        assert switch(follow_up) is False, f"scenario follow-up must not count as a topic switch: {follow_up!r}"
+        qs = fallback(follow_up, [], hist)
+        assert any("ขายก่อนซื้อ" in q for q in qs), f"follow-up lost the sell-before-buy scenario: {follow_up!r} -> {qs}"
+    pin = scope["_build_topic_pin_hint"]("แล้วต้นทุนจะคิดยังไง", hist)
+    assert "ขายก่อนซื้อ" in pin, f"pin hint must name the caller's scenario: {pin}"
+
+    # An explicit new module after "แล้ว" (1d7dcfa) still switches and drops the old scenario
+    module_q = "แล้วระบบลูกหนี้ทำอะไรได้บ้าง"
+    assert switch(module_q) is True
+    assert all("ขายก่อนซื้อ" not in q for q in fallback(module_q, [], hist))
+    # So does a new business type after "แล้ว" (ddcc63d's own example), even with no _STANDALONE_TOPIC_RE word in it
+    biz_q = "แล้วถ้าผมเป็นร้านขายยาใช้ได้ไหม"
+    assert switch(biz_q) is True, f"new business type must switch topic: {biz_q!r}"
+    assert all("ขายก่อนซื้อ" not in q for q in fallback(biz_q, [], hist))
+
+
 def test_0gr19_name_correction_barge_floor_and_keepalive():
     """Regression from 2026-11-25 live call 0gr19: caller name correction, -31 dBFS confirmed-turn barge gate, keep_alive=-1, competitor POS focus."""
     from brain_mirror import BrainVaultMirror
@@ -1293,9 +1343,10 @@ def test_0gr19_name_correction_barge_floor_and_keepalive():
         assert (name, explicit) == ("สมหมาย", True), f"expected ('สมหมาย', True) for {utt!r}, got {(name, explicit)!r}"
         assert non_search(utt, name, [], name_corrected=True) is True, f"name correction must skip brain search: {utt!r}"
 
-    # 2. Confirmed-turn barge-in must block quiet room chatter (-40 dBFS < -31 dBFS) while bot is speaking
+    # 2. Confirmed-turn barge-in must block quiet room chatter (-40 dBFS < -27.5 dBFS) while bot is speaking
+    #    (floor raised from -31.0 to -27.5 in efc8c5a, jarvis/config.py:351)
     assert C.SIP_MIN_SPEECH_DBFS == -38.0
-    assert C.SIP_BARGE_MIN_DBFS == -31.0
+    assert C.SIP_BARGE_MIN_DBFS == -27.5
     src = SOURCE.read_text(encoding="utf-8")
     assert "min_speech_db = C.SIP_BARGE_MIN_DBFS if bot_speaking_now else C.SIP_MIN_SPEECH_DBFS" in src
     assert "BRAIN_MIRROR.warmup_pgvector_async()" in src
@@ -1330,9 +1381,9 @@ def test_2dg88_wghhy_k7lyn_log_improvements():
         "_CALL_META_ASK_RE", "_CLOSING_ONLY_RE", "_BOILERPLATE_CTX_RE",
         "_FOLLOWUP_START_RE", "_VAGUE_FOLLOWUP_RE", "_STANDALONE_TOPIC_RE",
         "_EXPLICIT_TOPIC_SWITCH_RE", "_CONTINUATION_HINT_RE",
-        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_stt_ears_diverge",
-        "_extract_recent_topic", "_is_non_search_phone_turn",
-        "_is_explicit_topic_switch", "_build_phone_fallback_queries",
+        "_PHONE_INTENT_HINTS", "_expand_phone_intent_queries", "_normalize_bc_stt_typos", "_stt_ears_diverge",
+        "_extract_recent_topic", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_is_non_search_phone_turn",
+        "_is_explicit_topic_switch", "_TOPIC_FAMILY_RES", "_build_phone_fallback_queries",
     }, extra_scope={"sys": sys})
 
     non_search = scope["_is_non_search_phone_turn"]
@@ -1397,19 +1448,23 @@ def test_cloud_tts_failure_falls_back_to_local_voice():
     and speak() returned silence for every uncached sentence.
     - a cloud TTS failure is spoken by the local voice, loaded once and only when first needed
     - the rest of that call stays on the local voice (no repeated failing requests); a new call tries the cloud again
+    - a quota error (401/402/429 quota_exceeded) keeps every call on the local voice for a 30-min cooldown
     - a failed local load returns silence and is not retried on every sentence
     - local-only mode never touches the cloud path."""
     import contextlib
 
     cloud_pcm = np.full(7200, 0.2, np.float32)
     local_pcm = np.full(4800, 0.1, np.float32)
-    state = {"cid": "", "cloud_down": False, "cloud_calls": 0, "loads": 0, "load_fails": False, "local_calls": 0}
+    state = {
+        "cid": "", "cloud_down": False, "cloud_error": "ElevenLabs HTTP 503: upstream unavailable",
+        "cloud_calls": 0, "loads": 0, "load_fails": False, "local_calls": 0,
+    }
 
     class FakeCloud:
         def synthesize_pcm24k(self, norm, lang="th", emotion="friendly"):
             state["cloud_calls"] += 1
             if state["cloud_down"]:
-                raise RuntimeError("ElevenLabs HTTP 401: quota_exceeded")
+                raise RuntimeError(state["cloud_error"])
             return cloud_pcm
 
     class FakeModel:
@@ -1425,7 +1480,7 @@ def test_cloud_tts_failure_falls_back_to_local_voice():
 
     scope = load_symbols({
         "TTS_LOCK", "_LOCAL_TTS", "_LOCAL_TTS_LOCK", "_CLOUD_TTS_DOWN_CALLS",
-        "_local_tts_voice", "_tts_silence", "_omnivoice_speak", "speak",
+        "_CLOUD_TTS_QUOTA_UNTIL", "_QUOTA_ERR_RE", "_local_tts_voice", "_tts_silence", "_omnivoice_speak", "speak",
     }, extra_scope={
         "tts": ("elevenlabs", FakeCloud()),
         "_load_omnivoice": fake_load,
@@ -1462,6 +1517,16 @@ def test_cloud_tts_failure_falls_back_to_local_voice():
     state["cid"] = "call-b"
     assert speak("สายใหม่").shape == (1, cloud_pcm.size)
     assert state["cloud_calls"] == 3 and state["loads"] == 1
+
+    # 4b. Quota exhausted (the 2026-11-27 case): new calls skip the cloud during the 30-min cooldown
+    #     (global cooldown since 2e22349, jarvis/voice_agent.py:1447-1456); non-quota failures above stay per call
+    state.update(cid="call-q1", cloud_down=True, cloud_error="ElevenLabs HTTP 401: quota_exceeded")
+    assert speak("โควตาหมด").shape == (1, local_pcm.size)
+    state.update(cid="call-q2", cloud_down=False)
+    assert speak("สายใหม่ระหว่างพักโควตา").shape == (1, local_pcm.size)
+    assert state["cloud_calls"] == 4 and state["loads"] == 1, "quota cooldown must keep new calls off the cloud"
+    scope["_CLOUD_TTS_QUOTA_UNTIL"] = 0.0
+    state["cloud_error"] = "ElevenLabs HTTP 503: upstream unavailable"
 
     # 5. Local voice cannot load: silence, and the load is not retried on every sentence
     scope["_LOCAL_TTS"].update(voice=None, retry_at=0.0)
@@ -1501,6 +1566,7 @@ TESTS = [
     test_topic_continuity_pinning_and_voice_exclude,
     test_context_understanding_and_adaptive_search,
     test_target_precision_and_t8o1y_fixes,
+    test_followup_keeps_caller_scenario,
     test_0gr19_name_correction_barge_floor_and_keepalive,
     test_2dg88_wghhy_k7lyn_log_improvements,
     test_cloud_tts_failure_falls_back_to_local_voice,
