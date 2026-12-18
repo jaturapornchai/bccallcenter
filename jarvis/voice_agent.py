@@ -3414,23 +3414,26 @@ _CONTINUATION_HINT_RE = re.compile(
     r"(?:ต่อเลย|เล่าต่อ|อธิบายต่อ|คุยต่อ|แล้วยังไง|แล้วต้อง|แล้วถ้า|แล้วมัน|มันทำ|อันนั้น|อันนี้|เรื่องนี้|เรื่องเดิม|"
     r"กี่แบบ|กี่สูตร|กี่วิธี|ตั้งค่ายังไง|ตั้งค่าตรงไหน|ทำยังไง|กดตรงไหน|เข้าเมนูไหน|รายละเอียด|ตัวอย่าง|เพิ่มเติม)"
 )
-# Topic families (from _STANDALONE_TOPIC_RE and the phone intent hints). A "แล้ว..." follow-up that names only families the
-# recent context lacks opens a new topic (live call t8o1y: delivery GPS right after a phone-count question); one sharing a
-# family stays in the caller's scenario ("แล้วต้นทุนจะคิดยังไง" after selling before buying). Ambiguous words (ราคา, สาขา,
-# ไลน์, บาร์โค้ด...) are left out on purpose: a turn with no family word keeps the scenario.
-_TOPIC_FAMILY_RES = tuple(re.compile(p, re.I) for p in (
-    r"เบอร์โทร|กี่เบอร์|กี่เบิร์|เว็บไซต์|เว็ปไซต์|เวบไซต์|ออฟฟิศ|ติดต่อกลับ",  # phone numbers & contact
-    r"แพ็กเกจ|ทดลองใช้|ยูเซอร์",  # packages & users
-    r"เวอร์ชั[นน่]|โปรแกรมเก่า|โประแก็มเก่า|ห้าจุดห้า|ติดตั้ง|คลาวด์",  # versions, install, cloud
-    r"pos(?![a-z])|พีโอเอส|โป(?:ร|้)?โม(?:เม)?ชั[น่]น?|โปโมชั[น่]น?|promotion|พักบิล|พักบิน|ส่วนลด|คูปอง",  # POS & promotions
-    r"อีแท[็๊]?[กค]|e-?tax|ใบกำกับภาษีอิเล็กทรอนิกส์",  # e-Tax
-    r"ขนส่ง|ขนทรง|ที่อยู่จัดส่ง|ที่อยู่จากส่ง|ที่อยู่จะส่ง|พิกัด|ดาวเทียม|gps|จีพีเอส",  # delivery & location
-    r"เก็บรูป|รูปภาพ|รูปสินค้า|แนบรูป|แนบไฟล์|กี่รูป",  # images & attachments
-    r"ต้นทุน|fifo|lifo|fefo|คลังสินค้า|คังสินค้า|สต[็๊]อก|โลเคชั่น|ขายต่ำกว่าทุน|ขายก่อน(?:ซื้อ|รับ)|โป๊ะ",  # stock & costing
-    r"ต่างประเทศ|นำเข้า|ศุลกากร|อัตราแลกเปลี่ยน|อัตราแรกเปลี่ยน|สกุลเงิน|ต้นทุนแฝง",  # foreign trade & landed cost
-    r"แต้ม|สมาชิก",  # member points
-    r"เงินสด|ธนาคาร",  # cash & bank
-    r"ทะเบียนลูก|ลูกหนี้|เจ้าหนี้",  # receivables & payables
+# Topic families (from _STANDALONE_TOPIC_RE and the phone intent hints), each with the business flows it is a step of.
+# A "แล้ว..." follow-up that shares neither a family nor a flow with the recent context opens a new topic (live call t8o1y:
+# delivery GPS right after a phone-count question; image count after GPS). Sharing either keeps the caller's scenario: the
+# flows tie steps of one job that use different words ("แล้วตัดสต็อกของแถมยังไง" after a POS promotion, "แล้วต้นทุนจะคิด
+# ยังไง" after an import, "แล้วรับเงินโอนเข้าธนาคาร" after receivables, "แล้วเก็บเงินปลายทาง" after shipping).
+# goods = sell/ship/import -> stock & cost; money = sell/ship/receivables/payables -> cash & bank. Ambiguous words (ราคา,
+# สาขา, ไลน์, บาร์โค้ด...) are left out on purpose: a turn with no family word keeps the scenario.
+_TOPIC_FAMILY_RES = tuple((re.compile(p, re.I), flows) for p, flows in (
+    (r"เบอร์โทร|กี่เบอร์|กี่เบิร์|เว็บไซต์|เว็ปไซต์|เวบไซต์|ออฟฟิศ|ติดต่อกลับ", ()),  # phone numbers & contact
+    (r"แพ็กเกจ|ทดลองใช้|ยูเซอร์", ()),  # packages & users
+    (r"เวอร์ชั[นน่]|โปรแกรมเก่า|โประแก็มเก่า|ห้าจุดห้า|ติดตั้ง|คลาวด์", ()),  # versions, install, cloud
+    (r"pos(?![a-z])|พีโอเอส|โป(?:ร|้)?โม(?:เม)?ชั[น่]น?|โปโมชั[น่]น?|promotion|พักบิล|พักบิน|ส่วนลด|คูปอง", ("goods", "money")),  # POS
+    (r"อีแท[็๊]?[กค]|e-?tax|ใบกำกับภาษีอิเล็กทรอนิกส์", ()),  # e-Tax
+    (r"ขนส่ง|ขนทรง|ที่อยู่จัดส่ง|ที่อยู่จากส่ง|ที่อยู่จะส่ง|พิกัด|ดาวเทียม|gps|จีพีเอส", ("goods", "money")),  # delivery
+    (r"เก็บรูป|รูปภาพ|รูปสินค้า|แนบรูป|แนบไฟล์|กี่รูป", ()),  # images & attachments
+    (r"ต้นทุน|fifo|lifo|fefo|คลังสินค้า|คังสินค้า|สต[็๊]อก|โลเคชั่น|ขายต่ำกว่าทุน|ขายก่อน(?:ซื้อ|รับ)|โป๊ะ", ("goods",)),  # stock
+    (r"ต่างประเทศ|นำเข้า|ศุลกากร|อัตราแลกเปลี่ยน|อัตราแรกเปลี่ยน|สกุลเงิน|ต้นทุนแฝง", ("goods",)),  # foreign trade
+    (r"แต้ม|สมาชิก", ()),  # member points
+    (r"เงินสด|ธนาคาร", ("money",)),  # cash & bank
+    (r"ทะเบียนลูก|ลูกหนี้|เจ้าหนี้", ("money",)),  # receivables & payables
 ))
 _BRAIN_MISS_LOG_PATH = os.path.join(os.path.dirname(C.BASE_DIR), "data", "brain-miss-log.jsonl")
 _BRAIN_MISS_LOCK = threading.Lock()
@@ -3488,7 +3491,7 @@ def _is_explicit_topic_switch(heard: str, ctx: str = "") -> bool:
         return True
     # Follow-up openings ("แล้วต้นทุนจะคิดยังไง", "แล้วถ้ามีการโป๊ะสินค้า...", "ส่วนภาษี...") continue the caller's scenario
     # UNLESS the caller explicitly introduces a new module/system ("แล้วระบบลูกหนี้...", "แล้ว AI มีบทบาท...") or a new business
-    # vertical ("แล้วถ้าผมเป็นร้านขายยา..."), or names only topic families the recent context lacks (_TOPIC_FAMILY_RES).
+    # vertical ("แล้วถ้าผมเป็นร้านขายยา..."), or shares no topic family or flow with the recent context (_TOPIC_FAMILY_RES).
     if _FOLLOWUP_START_RE.match(s):
         if re.search(
             r"(?:ระบบ(?:ลูกหนี้|เจ้าหนี้|ขาย|ซื้อ|สต[็๊อ]?[กค]|คลัง|บัญชี|ภาษี|เงินเดือน|สินทรัพย์|ขนส่ง|สมาชิก|ผลิต|POS|CRM)|"
@@ -3498,9 +3501,10 @@ def _is_explicit_topic_switch(heard: str, ctx: str = "") -> bool:
             re.I,
         ):
             return True
-        new_fams = {i for i, fam in enumerate(_TOPIC_FAMILY_RES) if fam.search(s)}
-        old_fams = {i for i, fam in enumerate(_TOPIC_FAMILY_RES) if fam.search(ctx or "")}
-        return bool(new_fams and old_fams and not new_fams & old_fams)
+        # keys = the families a text names plus their flows; no shared key = a new topic
+        new_keys = {k for i, (fam, flows) in enumerate(_TOPIC_FAMILY_RES) if fam.search(s) for k in (i, *flows)}
+        old_keys = {k for i, (fam, flows) in enumerate(_TOPIC_FAMILY_RES) if fam.search(ctx or "") for k in (i, *flows)}
+        return bool(new_keys and old_keys and not new_keys & old_keys)
     return len(s) >= 14 and bool(_STANDALONE_TOPIC_RE.search(s))
 
 

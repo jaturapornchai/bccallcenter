@@ -1314,6 +1314,31 @@ def test_followup_keeps_caller_scenario():
     assert all("ขายก่อนซื้อ" not in q for q in fallback(biz_q, [], hist))
 
 
+def test_followup_topic_switch_follows_business_flow():
+    """A "แล้ว..." follow-up in another topic family but the same job (sell -> cut stock, import -> cost, receivables -> bank,
+    ship -> collect cash) keeps the scenario; one in an unrelated family is a new topic. The 4 same-flow cases failed at
+    3989b3f, which compared families only."""
+    switch = load_symbols({
+        "_FOLLOWUP_START_RE", "_STANDALONE_TOPIC_RE", "_EXPLICIT_TOPIC_SWITCH_RE",
+        "_is_explicit_topic_switch", "_TOPIC_FAMILY_RES",
+    })["_is_explicit_topic_switch"]
+    same_flow = (
+        ("ตั้งโปรโมชั่นหน้าร้าน POS 8 แถม 1", "แล้วตัดสต็อกของแถมยังไง"),
+        ("นำเข้าสินค้าจากต่างประเทศ อัตราแลกเปลี่ยนคิดยังไง", "แล้วต้นทุนจะคิดยังไง"),
+        ("ลูกหนี้ค้างชำระดูตรงไหน", "แล้วรับเงินโอนเข้าธนาคารบันทึกยังไง"),
+        ("ขายสินค้าให้ลูกค้าส่งของต่างจังหวัด ใช้ขนส่ง", "แล้วเก็บเงินปลายทางเงินสดบันทึกยังไง"),
+    )
+    for ctx, q in same_flow:
+        assert switch(q, ctx) is False, f"same-flow follow-up must keep the scenario: {ctx!r} -> {q!r}"
+    unrelated = (
+        ("แล้วเบอร์โทรศัพท์ลูกค้าได้กี่เบอร์", "แล้วที่อยู่จากส่งมีพิกัดดาวเทียมไหม"),
+        ("พิกัด GPS", "แล้วระบบนี้เก็บรูปได้กี่รูป"),
+        ("สะสมแต้มสมาชิกตั้งค่ายังไง", "แล้วออกใบกำกับภาษีอิเล็กทรอนิกส์ได้ไหม"),
+    )
+    for ctx, q in unrelated:
+        assert switch(q, ctx) is True, f"unrelated follow-up must open a new topic: {ctx!r} -> {q!r}"
+
+
 def test_0gr19_name_correction_barge_floor_and_keepalive():
     """Regression from 2026-11-25 live call 0gr19: caller name correction, -31 dBFS confirmed-turn barge gate, keep_alive=-1, competitor POS focus."""
     from brain_mirror import BrainVaultMirror
@@ -1567,6 +1592,7 @@ TESTS = [
     test_context_understanding_and_adaptive_search,
     test_target_precision_and_t8o1y_fixes,
     test_followup_keeps_caller_scenario,
+    test_followup_topic_switch_follows_business_flow,
     test_0gr19_name_correction_barge_floor_and_keepalive,
     test_2dg88_wghhy_k7lyn_log_improvements,
     test_cloud_tts_failure_falls_back_to_local_voice,
