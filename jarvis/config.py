@@ -346,10 +346,10 @@ SIP_INCOMPLETE_PAUSE_S = 1.35  # extend wait when live transcript ends on a trai
 # Thai turn-end kinds (_thai_turn_end_kind, replayed on recorded calls with scripts/eot-bench.py 2026-12-19).
 # "legacy" = SIP_PAUSE_SILENCE_S, SIP_INCOMPLETE_PAUSE_S after a trailing connector (the live rule since 2026-12-18).
 # "thai3"  = question ending -> SIP_QUESTION_PAUSE_S, trailing connector -> SIP_INCOMPLETE_PAUSE_S, anything else
-#            (a statement, a bare ครับ/ค่ะ, an intro) -> SIP_OPEN_PAUSE_S. Off until ลุงจืด approves the values.
+#            (a statement, a bare ครับ/ค่ะ, an intro) -> SIP_OPEN_PAUSE_S. ลุงจืด turned thai3 on 2026-12-19.
 # Replay of 153 calls (data/eot/summary.json): legacy cut 23.9% of turns early, mean pause 0.59 s; thai3 0.55/0.90/1.35
 # cut 15.5% at 0.81 s; the open pause trades ~2 points of cut turns per 0.1 s up to 0.9 s, ~1 point per 0.1 s after.
-SIP_EOT_MODE = os.environ.get("SIP_EOT_MODE", "legacy")
+SIP_EOT_MODE = os.environ.get("SIP_EOT_MODE", "thai3")
 SIP_QUESTION_PAUSE_S = 0.55
 SIP_OPEN_PAUSE_S = 0.9
 SIP_BARGE_MIN_SPEECH_S = 0.35
