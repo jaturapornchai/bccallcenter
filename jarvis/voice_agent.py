@@ -134,6 +134,20 @@ def load_stt():
     return OpenThaiASR(C.STT_MODEL_DIR, lang=C.STT_LANGUAGE, intra_threads=C.STT_THREADS)
 
 
+def load_ear23_stt(live):
+    """Ear 2 (th-TH) and Ear 3 (th-mix) of the final words as one B=1 pass each on its own ONNX session, so the two
+    run at once: 0.35 s p50 / 0.54 s p90 on 60 recorded caller turns against 0.55 / 0.94 s for the B=2 pass on one
+    session, same words on 60/60; every Thai turn waited for that pass (scripts/stt-latency-bench.py, 2026-12-19).
+    The live runner serves its own prompt, the other prompt gets a second session (~2.5 GB RAM)."""
+    if not isinstance(live, OpenThaiASR):
+        return None
+    runners = {live.lang: live}
+    for lang in ("th-TH", "th-mix"):
+        if lang not in runners:
+            runners[lang] = OpenThaiASR(C.STT_MODEL_DIR, lang=lang, intra_threads=C.STT_THREADS)
+    return runners["th-TH"], runners["th-mix"]
+
+
 _MULTI_STT = None
 _MULTI_STT_LOCK = threading.Lock()
 
@@ -742,7 +756,8 @@ def _choose_triple_ear(ear1: str, ear2: str, ear3: str, lang: str | None) -> tup
 def transcribe_final(audio):
     """Multilingual Triple-Ear Parallel ASR (th / lo / en / zh / ja / ko):
     - Ear 1 (GPU CUDA): Multilingual Whisper Large-v3-Turbo with true auto language detection (never forces foreign speech into Thai!)
-    - Ear 2 (CPU ONNX th-TH) + Ear 3 (CPU ONNX th-mix): Batched B=2 OpenThai 2.0 ASR (~180ms) used only when speech is Thai."""
+    - Ear 2 (CPU ONNX th-TH) + Ear 3 (CPU ONNX th-mix): OpenThai 2.0 ASR, one session per prompt run at once
+      (load_ear23_stt), else one batched B=2 pass; used only when speech is Thai."""
     data = to16k(audio)
     if data.size < 400:
         return ""
@@ -816,12 +831,22 @@ def transcribe_final(audio):
             log.exception("Ear2/3 (OpenThai B=2) failed")
             return "", ""
 
+    def _run_ear(runner):
+        try:
+            return runner.transcribe(data).strip()
+        except Exception:
+            log.exception("Ear2/3 (OpenThai %s) failed", getattr(runner, "lang", "?"))
+            return ""
+
     # Always run Ear 1 (GPU Typhoon / CPU Multilingual Whisper) and Ear 2/3 (CPU OpenThai th-TH + th-mix) IN PARALLEL
     # on separate pools so a slow GPU job can never starve CPU OpenThai.
     f_gpu = EAR1_GPU_POOL.submit(_run_ear1)
-    f_cpu = EAR23_CPU_POOL.submit(_run_ears23)
-
-    ear2, ear3 = f_cpu.result()
+    ears23 = globals().get("EAR23_STT")  # load_ear23_stt(): Ear 2 and Ear 3 at once on their own sessions
+    if ears23:
+        f_ear2, f_ear3 = (EAR23_CPU_POOL.submit(_run_ear, runner) for runner in ears23)
+        ear2, ear3 = f_ear2.result(), f_ear3.result()
+    else:
+        ear2, ear3 = EAR23_CPU_POOL.submit(_run_ears23).result()
     ear1, det_lang, det_prob = "", None, 0.0
     use_multi_call = bool(req_lang and req_lang != "th")
     deadline = (3.5 if use_multi_call else 2.2) if phone_mode else 4.0
@@ -4856,8 +4881,13 @@ async def remind_loop(stream):
 def warm_up():
     t0 = time.perf_counter()
     stt.transcribe(np.zeros(16000, dtype=np.float32))
+    for runner in EAR23_STT or ():  # silence is skipped before the model, a faint hum runs each session once
+        runner.transcribe(np.full(16000, 1e-3, dtype=np.float32))
     if final_stt is not None:  # no VAD filter: the model itself runs once
-        list(final_stt.transcribe(np.zeros(16000, dtype=np.float32), language="th", beam_size=1)[0])
+        # a few tokens at one temperature: on silence the default fallback temperatures made up ~245 chars over 56-63 s
+        # (3 of 3 runs on 2026-12-19), holding the GPU and the restart for a minute
+        list(final_stt.transcribe(np.zeros(16000, dtype=np.float32), language="th", beam_size=1, temperature=0.0,
+                                  max_new_tokens=4, without_timestamps=True, condition_on_previous_text=False)[0])
     # same system prompt + tools as real calls: DeepSeek caches that prefix and the connection stays open
     hello = [{"role": "system", "content": C.SYSTEM_PROMPT}, {"role": "user", "content": "สวัสดี"}]
     list(llm_tokens(hello, [], TOOL_SPECS))
@@ -5750,6 +5780,7 @@ if __name__ == "__main__":
     os.makedirs(C.DOCS_DIR, exist_ok=True)
     os.makedirs(C.SESSIONS_DIR, exist_ok=True)
     stt = load_stt()
+    EAR23_STT = load_ear23_stt(stt)
     final_stt = load_final_stt()
     if not C.DEEPSEEK_API_KEY:
         raise SystemExit("OLLAMA_API_KEY is not set: put it in .env.local (J.A.R.V.I.S uses Ollama Cloud)")

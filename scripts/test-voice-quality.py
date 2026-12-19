@@ -230,6 +230,78 @@ def test_ear1_gpu_busy_fast_fails_without_domino_timeout():
     assert dt < 1.0, f"GPU busy must fail fast (<1.0s), took {dt:.2f}s"
 
 
+def test_ears23_run_at_once_on_their_own_sessions():
+    class QuietWhisper:
+        def transcribe(self, *args, **kwargs):
+            return [], types.SimpleNamespace(language="th", language_probability=0.9)
+
+    class SlowEar:
+        def __init__(self, lang, text):
+            self.lang, self.text = lang, text
+
+        def transcribe(self, data):
+            time.sleep(0.3)
+            return self.text
+
+    class NoDual:
+        def transcribe_dual_prompts(self, data):
+            raise AssertionError("the B=2 pass must not run when EAR23_STT is loaded")
+
+    scope = load_symbols(
+        {
+            "EAR1_GPU_POOL", "EAR23_CPU_POOL", "_STT_STUTTER_3_RE", "_STT_STUTTER_2X3_RE",
+            "_has_stt_stutter", "_choose_triple_ear", "transcribe_final",
+            "CORE_MULTI_LANGS", "LANG_NAMES", "LANG_SURE_PROB",
+            "_detect_explicit_lang_switch", "_detect_script_lang", "_clearly_spoken_lang",
+            "_is_lang_confirm_yes", "_is_lang_confirm_no", "BC_STT_PROMPT",
+        },
+        extra_scope={
+            "_EAR1_GPU_SEM": threading.Semaphore(1),
+            "to16k": lambda a: a[1],
+            "call_id": lambda: "sip-1-test",
+            "on_phone": lambda: True,
+            "CALL_LANG": {"sip-1-test": "th"},
+            "CALL_LAST_STT_LANG": {},
+            "PENDING_LANG_CONFIRM": {},
+            "LAST_ALT_HEARD": {},
+            "final_stt": QuietWhisper(),
+            "get_multi_stt": lambda: None,
+            "stt": NoDual(),
+            "EAR23_STT": (SlowEar("th-TH", "ราคาเท่าไหร่ครับ"), SlowEar("th-mix", "ราคาเท่าไร")),
+            "masked": lambda s: s,
+        },
+    )
+    t0 = time.perf_counter()
+    txt = scope["transcribe_final"]((SR, np.ones(1600, dtype=np.float32)))
+    dt = time.perf_counter() - t0
+    assert txt == "ราคาเท่าไหร่ครับ", f"Ear 2 must be the th-TH session, got {txt!r}"
+    assert dt < 0.55, f"Ear 2 and Ear 3 must run at once (2 x 0.3 s), took {dt:.2f}s"
+
+
+def test_warm_up_runs_every_stt_model_without_long_whisper_decode():
+    heard = []
+
+    class Ear:
+        def __init__(self, name):
+            self.name = name
+
+        def transcribe(self, data, **kwargs):
+            heard.append((self.name, bool(np.any(data)), kwargs))
+            return ([], None) if self.name == "whisper" else ""
+
+    scope = load_symbols({"warm_up"}, extra_scope={
+        "stt": Ear("live"), "EAR23_STT": (Ear("th-TH"), Ear("th-mix")), "final_stt": Ear("whisper"),
+        "llm_tokens": lambda *a: iter(()), "TOOL_SPECS": [], "FILLERS": {}, "FILLER_TEXT": {},
+        "_WARMUP_FILLER_KEYS": (), "speak": lambda *a, **k: b"",
+    })
+    scope["warm_up"]()
+    sessions = {name: has_sound for name, has_sound, _ in heard if name in ("th-TH", "th-mix")}
+    assert sessions == {"th-TH": True, "th-mix": True}, f"each Ear 2/3 session must get real samples once: {heard}"
+    whisper = next(kw for name, _, kw in heard if name == "whisper")
+    assert whisper.get("temperature") == 0.0 and 0 < whisper.get("max_new_tokens", 0) <= 8, \
+        f"Whisper warm-up must not run temperature fallback on silence: {whisper}"
+
+
 def test_process_audio_dedup_and_short_glitch_filter():
     voiced_calls = 0
 
@@ -1572,6 +1644,8 @@ TESTS = [
     test_caller_name_rejects_connectors_and_accepts_real_names,
     test_stt_stutter_detector_and_ear2_fallback,
     test_ear1_gpu_busy_fast_fails_without_domino_timeout,
+    test_ears23_run_at_once_on_their_own_sessions,
+    test_warm_up_runs_every_stt_model_without_long_whisper_decode,
     test_process_audio_dedup_and_short_glitch_filter,
     test_legacy_mcp_tools_hidden_from_llm_when_fast_tools_present,
     test_config_and_source_invariants,
