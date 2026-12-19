@@ -221,6 +221,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/restart-services.ps1
 # 6. วิเคราะห์คุณภาพสายจากไฟล์เสียง Stereo WAV ย้อนหลัง
 node scripts/wav-analyze.mjs <sessionId> --transcribe
 
+# 6.1 วัดการตัดจบเทิร์นภาษาไทยจากสายจริง (EOT Bench: ติดป้ายเทิร์นที่ถูกตัดก่อนลูกค้าพูดจบจากไฟล์เสียง 2 ช่อง + log
+#     แล้วเล่นสายซ้ำเทียบกติการอเงียบแบบต่างๆ ออฟไลน์; รันตอนไม่มีสาย ผลอยู่ใน data/eot/summary.json)
+python scripts/eot-bench.py
+python scripts/test-eot-bench.py
+
 # 7. ติดตั้ง Autostart และ Watchdog 24 ชม. บน Windows (ไม่ต้องใช้สิทธิ์ผู้ดูแล)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/autostart.ps1 -Install
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/watchdog.ps1 -Install
@@ -236,6 +241,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/watchdog.ps1 -Instal
 4. **Zero Secrets in Git**: กัน `.env*`, `jarvis/.env`, `jarvis/models/`, `jarvis/sessions/`, `jarvis/cache/`, `data/`, และ `livekit-voice-ai/.env` ออกจาก Git ผ่าน `.gitignore` พร้อมสแกนทุกไฟล์และทุกภาพหน้าจอก่อน Push เสมอ
 
 ## Limitations
+- EOT Bench (`scripts/eot-bench.py`) เล่นซ้ำจากเสียงลูกค้าที่บันทึกไว้ จึงไม่รู้ว่าลูกค้าจะพูดต่างไปอย่างไรถ้า AI ตอบเร็วหรือช้ากว่าเดิม และป้าย "ถูกตัดก่อนพูดจบ" ของสายจริงอิงค่ารอเงียบที่ใช้ตอนวันที่โทร (ค่าปัจจุบัน `SIP_INCOMPLETE_PAUSE_S=1.35` เริ่มใช้ 2026-12-18)
 - เบราว์เซอร์ต้องกดปุ่ม **เปิดเสียง/ไมค์** 1 ครั้ง (หรือกด **รับสายแทน AI**) เพื่อขอสิทธิ์ไมโครโฟนและปลดล็อก Autoplay Policy
 - งานตั้งเวลา `BC Call Center Autostart` ทำงานแบบ At log on หลังเข้าสู่ระบบ Windows หากเครื่องรีบูตแล้วค้างหน้าจอล็อกอิน บริการจะเริ่มทำงานเมื่อเข้าสู่ระบบแล้ว
 
