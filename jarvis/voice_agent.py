@@ -3208,6 +3208,32 @@ def _is_incomplete_thai_tail(text: str) -> bool:
     return bool(_INCOMPLETE_TAIL_RE.search(s))
 
 
+# A Thai turn that ends on a question word is done; replayed on 153 recorded calls (scripts/eot-bench.py, 2026-12-19)
+# with the OpenThai partial the pause check sees, ending the turn 0.55 s after such words cut the caller off 4% of the
+# time, after a bare polite particle 19%, after anything else 34%.
+_TURN_QUESTION_END_RE = re.compile(
+    r"(?:ไหม|มั้ย|มั๊ย|เปล่า|ยังไง|อย่างไร|บ้าง|เท่าไหร่|เท่าไร|อะไร|ไหน|เมื่อไหร่|กี่\S{0,8}|หรอ|เหรอ)"
+    r"\s*(?:ครับ|คับ|ค่ะ|คะ|นะ|ฮะ)?\s*[?]?\s*$"
+)
+
+
+def _thai_turn_end_kind(text: str) -> str:
+    """How a live Thai partial ends: "question" (done), "incomplete" (trailing connector) or "open" (could go on)."""
+    s = (text or "").strip()
+    if _TURN_QUESTION_END_RE.search(s):
+        return "question"
+    return "incomplete" if _is_incomplete_thai_tail(s) else "open"
+
+
+def _phone_turn_pause(live_txt: str) -> float:
+    """Silence that ends a phone caller's turn once they are talking (C.SIP_EOT_MODE): "legacy" waits longer only after
+    a trailing connector; "thai3" waits by how the live Thai partial ends."""
+    if C.SIP_EOT_MODE == "thai3":
+        return {"question": C.SIP_QUESTION_PAUSE_S, "open": C.SIP_OPEN_PAUSE_S,
+                "incomplete": C.SIP_INCOMPLETE_PAUSE_S}[_thai_turn_end_kind(live_txt)]
+    return C.SIP_INCOMPLETE_PAUSE_S if live_txt and _is_incomplete_thai_tail(live_txt) else C.SIP_PAUSE_SILENCE_S
+
+
 _STANDALONE_TOPIC_RE = re.compile(
     r"(?:เบอร์โทร|ติดต่อ|เว็บไซต์|เว็ปไซต์|เวบไซต์|ไลน์|ราคา|แพ็กเกจ|สมัคร|สั่งซื้อ|ทดลองใช้|ความสามารถเบื้องต้น|ติดตั้ง|คลาวด์|ออฟฟิศ|เบลอออฟฟิศ|อยู่ที่ไหน|เชียงใหม่|บ้านเชียง|"
     r"เวอร์ชัน|เวอร์ชั่น|ไว้ท่านเก่า|โปรแกรมเก่า|โประแก็มเก่า|ห้าจุดห้า|รุ่น|การขาย|ระบบขาย|อีแท[็๊]?[กค]|e-?tax|ใบกำกับภาษีอิเล็กทรอนิกส์|ขนส่ง|ขนทรง|ยูเซอร์|ทีมกี่คน|"
@@ -4945,9 +4971,8 @@ class BargeInReplyOnPause(ReplyOnPause):
             self._is_phone = True
         pause = C.SIP_PAUSE_SILENCE_S if is_phone else C.PAUSE_SILENCE_S
         if is_phone and state.started_talking:
-            live_txt = (LIVE.get(id(self)) or {}).get("text", "")
-            if live_txt and _is_incomplete_thai_tail(live_txt):
-                pause = getattr(C, "SIP_INCOMPLETE_PAUSE_S", 0.95)
+            pause = _phone_turn_pause((LIVE.get(id(self)) or {}).get("text", ""))
+        self.turn_pause_s = pause  # no_cut_in() dates the end of the speech with the pause that ended the turn
         step, window = int(sampling_rate * C.PAUSE_STEP_S), int(sampling_rate * (pause + 0.4))
         if len(audio) < (step if state.started_talking else window):
             return False
@@ -5195,7 +5220,8 @@ class BargeInReplyOnPause(ReplyOnPause):
         or one under BARGE_MIN_SPEECH_S that is no stop word or short answer is no turn (LiveKit's interruption
         min_duration). An answer that starts after its last phrase ended is always a turn."""
         phone = on_phone()
-        end = time.monotonic() - (C.SIP_PAUSE_SILENCE_S if phone else C.PAUSE_SILENCE_S)  # the speech ended that long before this check
+        # the speech ended one turn pause before this check (1.35 s after a trailing connector, not the base 0.55 s)
+        end = time.monotonic() - getattr(self, "turn_pause_s", C.SIP_PAUSE_SILENCE_S if phone else C.PAUSE_SILENCE_S)
         if not (state.responding or self.cut or any(s < end and e > end - speech_s for s, e, _, _ in self.playing)):
             return False
         early = EARLY.get(id(self))

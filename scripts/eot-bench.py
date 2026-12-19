@@ -1,4 +1,4 @@
-"""Thai end-of-turn bench (phase 0): label real call turns and replay turn-taking policies offline.
+"""Thai end-of-turn bench: label real call turns and replay turn-taking policies offline.
 
 Measures how often J.A.R.V.I.S ends a Thai caller's turn while the caller is still talking, and compares pause
 policies on the same recordings before any change reaches a live call.
@@ -16,7 +16,11 @@ A decision is "cut early" when the caller speaks again before J.A.R.V.I.S starts
 audio in the right channel; in replay, within --answer-window seconds (default = live median time to the first
 sentence, 1.96 s over 356 turns, 2026-12-10..18).
 
-Usage: PYTHONUTF8=1 python scripts/eot-bench.py [--limit N] [--answer-window 2.0] [--threads 2] [--force]
+Policies: baseline (the live "legacy" rule), fixed-<pause>, thai3-<question>-<open>-<incomplete> (the
+"thai3" rule, pause by _thai_turn_end_kind); --grid replays a grid of thai3 pauses. Every policy is also
+summarised for the older and the newer half of the recordings, so a value picked on one half shows on the other.
+
+Usage: PYTHONUTF8=1 python scripts/eot-bench.py [--limit N] [--answer-window 2.0] [--threads 2] [--grid] [--force]
 """
 from __future__ import annotations
 
@@ -236,9 +240,9 @@ def simulate(caller: list, policy: tuple, text_at, answer_window: float) -> list
     return rows
 
 
-def load_live_rule():
-    """_is_incomplete_thai_tail() exactly as the live agent runs it, read from voice_agent.py (nothing else loaded)."""
-    wanted = {"_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail"}
+def load_live_rules() -> dict:
+    """The live Thai turn-end rules exactly as voice_agent.py defines them (nothing else of the agent is loaded)."""
+    wanted = {"_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_TURN_QUESTION_END_RE", "_thai_turn_end_kind"}
     body = []
     for node in ast.parse((ROOT / "jarvis" / "voice_agent.py").read_text(encoding="utf-8")).body:
         names = {node.name} if isinstance(node, ast.FunctionDef) else {
@@ -247,15 +251,29 @@ def load_live_rule():
             body.append(node)
     scope = {"re": re}
     exec(compile(ast.Module(body=body, type_ignores=[]), "voice_agent.py", "exec"), scope)
-    return scope["_is_incomplete_thai_tail"]
+    return scope
 
 
-def make_policies(is_incomplete) -> dict:
-    """baseline = the live phone rule; fixed-* = one pause for every turn (the speed/cut trade-off curve)."""
+def thai3(end_kind, question: float, open_: float, incomplete: float) -> tuple:
+    """Pause by how the Thai partial ends (_thai_turn_end_kind): question / open / incomplete."""
+    pauses = {"question": question, "open": open_, "incomplete": incomplete}
+    return min(pauses.values()), lambda text: pauses[end_kind(text())]
+
+
+def make_policies(rules: dict, grid: bool) -> dict:
+    """baseline = the live phone rule; fixed-* = one pause for every turn (the speed/cut trade-off curve);
+    thai3-Q-O-I = the turn-end kinds, a grid of them with --grid."""
     base, slow = C.SIP_PAUSE_SILENCE_S, C.SIP_INCOMPLETE_PAUSE_S
+    is_incomplete, end_kind = rules["_is_incomplete_thai_tail"], rules["_thai_turn_end_kind"]
     policies = {"baseline": (base, lambda text: slow if is_incomplete(text()) else base)}
     for p in (0.55, 0.7, 0.9, 1.1, 1.35):
         policies[f"fixed-{p:.2f}"] = (p, lambda text, p=p: p)
+    configured = (C.SIP_QUESTION_PAUSE_S, C.SIP_OPEN_PAUSE_S, C.SIP_INCOMPLETE_PAUSE_S)
+    combos = {configured}
+    if grid:
+        combos |= {(q, o, slow) for q in (0.45, 0.55) for o in (0.7, 0.8, 0.9, 1.0, 1.1)}
+    for q, o, i in sorted(combos):
+        policies[f"thai3-{q:.2f}-{o:.2f}-{i:.2f}"] = thai3(end_kind, q, o, i)
     return policies
 
 
@@ -294,8 +312,16 @@ def pct(values: list, q: float):
 
 def summarize(rows: list[dict]) -> dict:
     cut = sum(r["cut_early"] for r in rows)
+    pauses = [r["pause"] for r in rows if r["pause"] is not None]
     return {"decisions": len(rows), "cut_early": cut, "cut_rate": round(cut / len(rows), 3) if rows else None,
-            "pause_p50": pct([r["pause"] for r in rows], 0.5), "pause_p95": pct([r["pause"] for r in rows], 0.95)}
+            "pause_mean": round(sum(pauses) / len(pauses), 2) if pauses else None,
+            "pause_p50": pct(pauses, 0.5), "pause_p95": pct(pauses, 0.95)}
+
+
+def by_half(rows: list[dict], split_sid: str) -> dict:
+    """Older and newer calls apart, so a rule tuned on one half can be checked on the other."""
+    return {"older": summarize([r for r in rows if r["session"] < split_sid]),
+            "newer": summarize([r for r in rows if r["session"] >= split_sid])}
 
 
 def fidelity(real: list[dict], sim: list[dict], tol: float = 0.4) -> dict:
@@ -348,6 +374,7 @@ def main() -> None:
     ap.add_argument("--answer-window", type=float, default=2.0, help="replay: caller speech this soon after a decision = cut early")
     ap.add_argument("--threads", type=int, default=2, help="OpenThai CPU threads (live calls keep the rest)")
     ap.add_argument("--force", action="store_true", help="run even while a call is active")
+    ap.add_argument("--grid", action="store_true", help="replay a grid of thai3 pauses, not just the configured one")
     args = ap.parse_args()
     if not args.force and not system_idle():
         sys.exit("a call is active; rerun when the line is idle (or --force)")
@@ -356,7 +383,7 @@ def main() -> None:
     with open(LOG_PATH, encoding="utf-8", errors="ignore") as f:
         calls = parse_log(f)
     wavs = sorted(REC_DIR.glob("*.wav"))[: args.limit or None]
-    policies, live, used = make_policies(load_live_rule()), LiveText(OUT_DIR / "text_cache.json", args.threads), set()
+    policies, live, used = make_policies(load_live_rules(), args.grid), LiveText(OUT_DIR / "text_cache.json", args.threads), set()
     real_all, sim_all, fid_real, skipped = [], {p: [] for p in policies}, [], []
     for wav in wavs:
         sid = wav.stem
@@ -371,24 +398,28 @@ def main() -> None:
         for name, rows in sims.items():
             sim_all[name] += rows
     live.save()
-    report(real_all, sim_all, fid_real, skipped, len(wavs), args.answer_window)
+    report(real_all, sim_all, fid_real, skipped, [w.stem for w in wavs], args.answer_window)
 
 
-def report(real_all, sim_all, fid_real, skipped, n_wavs, window) -> None:
+def report(real_all, sim_all, fid_real, skipped, sids, window) -> None:
     write_jsonl(OUT_DIR / "real_turns.jsonl", real_all)
     for name, rows in sim_all.items():
         write_jsonl(OUT_DIR / f"replay_{name}.jsonl", rows)
     fid = {k: sum(f[k] for f in fid_real) for k in ("real", "real_reproduced", "replay", "replay_in_live")}
     aligned = [r for r in real_all if r["aligned"]]
-    summary = {"recordings": n_wavs, "skipped": skipped, "answer_window_s": window,
+    split_sid = sids[len(sids) // 2] if sids else ""  # session ids start with the call's epoch ms: older half < split
+    summary = {"recordings": len(sids), "skipped": skipped, "answer_window_s": window, "split_session": split_sid,
                "live": summarize(aligned) | {"unaligned_left_out": len(real_all) - len(aligned)},
-               "replay_fidelity": fid, "replay": {name: summarize(rows) for name, rows in sim_all.items()}}
+               "replay_fidelity": fid,
+               "replay": {name: summarize(rows) | by_half(rows, split_sid) for name, rows in sim_all.items()}}
     (OUT_DIR / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"recordings {n_wavs} (skipped {len(skipped)}) | live decisions labelled {len(real_all)}")
+    print(f"recordings {len(sids)} (skipped {len(skipped)}) | live decisions labelled {len(real_all)}")
     print(f"live     : {summary['live']}")
     print(f"fidelity : {fid}")
+    print(f"{'policy':24} {'cut':>11} {'rate':>6} {'mean':>5} {'p50':>5} {'p95':>5} | {'older':>6} {'newer':>6}")
     for name, s in summary["replay"].items():
-        print(f"{name:10}: {s}")
+        print(f"{name:24} {s['cut_early']:>5}/{s['decisions']:<5} {s['cut_rate']:>6} {s['pause_mean']:>5} "
+              f"{s['pause_p50']:>5} {s['pause_p95']:>5} | {s['older']['cut_rate']!s:>6} {s['newer']['cut_rate']!s:>6}")
 
 
 if __name__ == "__main__":

@@ -80,9 +80,36 @@ def test_replay_never_decodes_gaps_too_short_to_end_a_turn():
 
 
 def test_live_rule_is_the_agents_own():
-    is_incomplete = eb.load_live_rule()
+    is_incomplete = eb.load_live_rules()["_is_incomplete_thai_tail"]
     assert is_incomplete("อยากรู้ว่า") is True
     assert is_incomplete("ราคาเท่าไหร่ครับ") is False
+
+
+def test_thai_turn_end_kinds():
+    kind = eb.load_live_rules()["_thai_turn_end_kind"]
+    for text in ("ราคาเท่าไหร่ครับ", "ใช้ได้ไหมคะ", "ต้องทำยังไง", "มีกี่สาขาครับ", "ได้มั้ย", "ปิดงวดแล้วหรอครับ", "อันไหน?"):
+        assert kind(text) == "question", text
+    for text in ("อยากรู้ว่า", "แล้วถ้า", "ใช้โปรแกรมอยู่แล้ว"):
+        assert kind(text) == "incomplete", text
+    for text in ("สอบถามเรื่องโปรโมชั่นครับ", "ครับ", "", "ไหมขัดฟันสองม้วน", "ถามว่าใช้ยังไงไปแล้วครับ"):
+        assert kind(text) == "open", text
+
+
+def test_thai3_policy_pauses_by_kind():
+    kind = eb.load_live_rules()["_thai_turn_end_kind"]
+    min_pause, pause_for = eb.thai3(kind, 0.55, 0.9, 1.35)
+    assert min_pause == 0.55
+    assert pause_for(lambda: "ราคาเท่าไหร่ครับ") == 0.55
+    assert pause_for(lambda: "สอบถามเรื่องโปรโมชั่นครับ") == 0.9
+    assert pause_for(lambda: "อยากรู้ว่า") == 1.35
+
+
+def test_halves_split_by_session_time():
+    rows = [{"session": "100-a", "cut_early": True, "pause": 0.5},
+            {"session": "200-b", "cut_early": False, "pause": 1.0}]
+    halves = eb.by_half(rows, "200-b")
+    assert (halves["older"]["cut_early"], halves["newer"]["cut_early"]) == (1, 0)
+    assert eb.summarize(rows)["pause_mean"] == 0.75
 
 
 def main() -> int:

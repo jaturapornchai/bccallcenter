@@ -23,7 +23,8 @@ SOURCE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "jarvis" / "voice_ag
 sys.path.insert(0, str(ROOT / "jarvis"))
 import config as C  # noqa: E402
 
-MODULE_NAMES = {"_audio_dbfs", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail"}
+MODULE_NAMES = {"_audio_dbfs", "_INCOMPLETE_TAIL_RE", "_is_incomplete_thai_tail", "_TURN_QUESTION_END_RE",
+                "_thai_turn_end_kind", "_phone_turn_pause"}
 CLASS_NAME = "BargeInReplyOnPause"
 CLASS_NAMES = {"determine_pause", "_is_phone", "_checked_state_id"}
 SR = 16000
@@ -159,6 +160,29 @@ def test_phone_voiced_error_fails_open():
     assert st.started_talking is True, "VAD exception must fail open"
 
 
+def test_phone_turn_pause_by_thai_ending():
+    h, _ = build(phone=True, voiced_fn=lambda audio: audio[1])
+    scope = h.determine_pause.__globals__
+    mode = C.SIP_EOT_MODE
+    try:
+        C.SIP_EOT_MODE = "legacy"
+        for text, want in (("สอบถามเรื่องโปรโมชั่นครับ", C.SIP_PAUSE_SILENCE_S), ("ราคาเท่าไหร่ครับ", C.SIP_PAUSE_SILENCE_S),
+                           ("อยากรู้ว่า", C.SIP_INCOMPLETE_PAUSE_S), ("", C.SIP_PAUSE_SILENCE_S)):
+            assert scope["_phone_turn_pause"](text) == want, f"legacy {text!r}"
+        C.SIP_EOT_MODE = "thai3"
+        for text, want in (("สอบถามเรื่องโปรโมชั่นครับ", C.SIP_OPEN_PAUSE_S), ("ราคาเท่าไหร่ครับ", C.SIP_QUESTION_PAUSE_S),
+                           ("อยากรู้ว่า", C.SIP_INCOMPLETE_PAUSE_S)):
+            assert scope["_phone_turn_pause"](text) == want, f"thai3 {text!r}"
+        st = make_state()
+        h.determine_pause(tone(WIN_S, -26.0), SR, st)
+        assert st.started_talking is True
+        scope["LIVE"][id(h)]["text"] = "สอบถามเรื่องโปรโมชั่นครับ"  # the caller's live partial so far
+        h.determine_pause(tone(0.1, -26.0), SR, st)
+        assert h.turn_pause_s == C.SIP_OPEN_PAUSE_S, "the turn waits, and no_cut_in() dates the speech, by the open pause"
+    finally:
+        C.SIP_EOT_MODE = mode
+
+
 def test_browser_skips_phone_gate():
     h, _ = build(phone=False, voiced_fn=lambda audio: np.zeros(0, dtype=np.float32))
     st = make_state()
@@ -172,6 +196,7 @@ CHECKS = [
     ("phone: quiet word 1 followed by loud step starts immediately with buffer intact", test_phone_quiet_then_loud_starts_next_step_with_word1),
     ("phone: clear foreground speech starts turn immediately", test_phone_real_speech_starts_immediately),
     ("phone: voiced() error fails open so call never goes deaf", test_phone_voiced_error_fails_open),
+    ("phone: turn pause follows SIP_EOT_MODE and the Thai ending", test_phone_turn_pause_by_thai_ending),
     ("browser: keeps original onset without phone gate", test_browser_skips_phone_gate),
 ]
 
