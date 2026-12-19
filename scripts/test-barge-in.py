@@ -8,6 +8,7 @@ Usage: python scripts/test-barge-in.py [path/to/voice_agent.py]   -> exit 0 when
 """
 import ast
 import asyncio
+import gc
 import json
 import logging
 import re
@@ -684,6 +685,78 @@ def check_real_call_fh2qh_etax_voice_closing_and_reg():
 
 
 LOUD, FAR = -24.0, -40.0  # a caller at the phone; a voice the line or the room keeps far off
+def check_stream_holes_are_logged():
+    """2026-12-19 call 1797689402098-qu0jj: the first answer went silent 0.43 s mid-word, the first filler 0.64 s.
+    A streamed piece that comes after its phrase has played out, and an event loop that wakes late (with the full
+    GC that ran inside it), each leave a log line, so the next hole says which one it was."""
+    name = "stream holes: a late TTS piece, a stalled event loop and a full GC inside it are logged"
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    owner = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == CLASS_NAME)
+    emit = [n for n in owner.body if isinstance(n, ast.FunctionDef) and n.name == "emit"]
+    picked = [n for n in tree.body if (defined_names(n) & {"_LAST_FULL_GC", "_time_full_gc"})
+              or (isinstance(n, ast.AsyncFunctionDef) and n.name == "watch_loop_stalls")]
+    if len(emit) != 1 or len(picked) != 3:
+        return name, [f"not found in {SOURCE.name}: emit / _LAST_FULL_GC / _time_full_gc / watch_loop_stalls"]
+    picked.append(ast.ClassDef(name="Handler", bases=[ast.Name("Base", ast.Load())], keywords=[], body=emit,
+                               decorator_list=[], type_params=[]))
+    records = Records()
+    quiet = logging.getLogger(f"test-holes-{id(records)}")
+    quiet.addHandler(records)
+    quiet.setLevel(logging.INFO)
+    quiet.propagate = False
+
+    class AdditionalOutputs:
+        def __init__(self, *args):
+            self.args = args
+
+    class Base:
+        def emit(self):
+            return self.next_out
+
+    scope = {"np": np, "time": time, "asyncio": asyncio, "log": quiet, "masked": lambda text: text,
+             "call_id": lambda: "test", "AdditionalOutputs": AdditionalOutputs, "Base": Base}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=picked, type_ignores=[])), str(SOURCE), "exec"), scope)
+    problems = []
+
+    h = scope["Handler"]()
+    h.generator, h.playing = None, ()
+    h.next_out = ((24000, np.zeros((1, 14400), np.float32)), AdditionalOutputs({"kind": "bot", "text": "ได้เลยครับ"}))
+    h.emit()  # first piece: 0.6 s
+    h.next_out = (24000, np.zeros((1, 12000), np.float32))
+    h.emit()  # next piece while 0.6 s is still queued: no hole
+    if any("ran dry" in line for line in records.lines):
+        problems.append(f"an on-time piece was logged as a hole: {records.lines}")
+    s, e, text, filler = h.playing[-1]
+    h.playing = ((s, time.monotonic() - 0.4, text, filler),)  # the queued audio ran out 0.4 s ago
+    h.emit()
+    dry = [int(m.group(1)) for line in records.lines if (m := re.search(r"ran dry (\d+) ms", line))]
+    if len(dry) != 1 or not 380 <= dry[0] <= 480:
+        problems.append(f"a piece 0.4 s late should log one hole of ~400 ms: {records.lines}")
+
+    records.lines.clear()
+
+    async def stall_twice():
+        watch = asyncio.create_task(scope["watch_loop_stalls"](period=0.02, warn_s=0.1))
+        await asyncio.sleep(0.06)
+        time.sleep(0.25)  # something holds the loop, no GC
+        await asyncio.sleep(0.06)
+        gc.callbacks.append(scope["_time_full_gc"])
+        try:
+            began = time.perf_counter()
+            while time.perf_counter() - began < 0.25:  # full collections hold the loop
+                gc.collect()
+        finally:
+            gc.callbacks.remove(scope["_time_full_gc"])
+        await asyncio.sleep(0.06)
+        watch.cancel()
+
+    asyncio.run(stall_twice())
+    stalls = [line for line in records.lines if "event loop stalled" in line]
+    if len(stalls) != 2 or "full GC" in stalls[0] or "full GC" not in stalls[1]:
+        problems.append(f"want two stalls, the second naming its full GC: {records.lines}")
+    return name, problems
+
+
 CHECKS = [
     # the caller's first word is one the secretary is saying: no echo on a phone line, so it is the caller
     lambda: check_live("phone: cut-in starting with the secretary's own word", True, TELLING,
@@ -733,6 +806,7 @@ CHECKS = [
     check_real_call_fxl4q_stt_and_intent_routing,
     check_real_call_hdlgs_version_sales_and_apology,
     check_real_call_fh2qh_etax_voice_closing_and_reg,
+    check_stream_holes_are_logged,
 ]
 
 

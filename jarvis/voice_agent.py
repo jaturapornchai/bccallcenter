@@ -14,6 +14,7 @@ import base64
 import calendar
 import contextvars
 import datetime
+import gc
 import hashlib
 import html
 import hmac
@@ -5297,8 +5298,11 @@ class BargeInReplyOnPause(ReplyOnPause):
             # Continuation chunk of a streaming TTS phrase: extend the latest playing window end time
             if self.playing:
                 s, e, txt, is_f = self.playing[-1]
-                dur = out[1].shape[-1] / max(out[0], 1)
-                self.playing = (*self.playing[:-1], (s, max(e, time.monotonic()) + dur, txt, is_f))
+                now, dur = time.monotonic(), out[1].shape[-1] / max(out[0], 1)
+                if now > e + 0.04:  # all this phrase had queued has played out: the caller heard a hole
+                    log.warning("TTS ran dry %.0f ms mid-phrase, the next ElevenLabs piece came late: %s",
+                                (now - e) * 1000, masked(txt))
+                self.playing = (*self.playing[:-1], (s, max(e, now) + dur, txt, is_f))
         return out
 
     def clear_queue(self):
@@ -5539,6 +5543,36 @@ def _patch_fastrtc_audio_callback():
 
 
 _patch_fastrtc_audio_callback()
+
+_LAST_FULL_GC = [0.0, 0.0]  # perf_counter when the last full collection ended, and how long it took (s)
+
+
+def _time_full_gc(phase, info, _began=[0.0]):
+    """gc.callbacks hook. A full collection holds the GIL to the end, 0.3 s over this process's 1.1 M objects
+    (measured 2026-12-19), so watch_loop_stalls() says when one ran inside a stall."""
+    if info.get("generation") != 2:
+        return
+    if phase == "start":
+        _began[0] = time.perf_counter()
+    else:
+        _LAST_FULL_GC[:] = [time.perf_counter(), time.perf_counter() - _began[0]]
+
+
+gc.callbacks.append(_time_full_gc)
+
+
+async def watch_loop_stalls(period=0.05, warn_s=0.15):
+    """Outbound audio leaves from this event loop (AudioCallback.recv), so a loop that wakes late is a hole the
+    caller hears even with every frame queued: the first filler of each call on 2026-12-19 broke for 0.45-0.64 s
+    though it was queued whole. Logs each stall, and the full GC when one ran inside it."""
+    while True:
+        began = time.perf_counter()
+        await asyncio.sleep(period)
+        late = time.perf_counter() - began - period
+        if late > warn_s:
+            ended, took = _LAST_FULL_GC
+            log.warning("event loop stalled %.0f ms: outbound audio paused%s", late * 1000,
+                        f" (a full GC of {took * 1000:.0f} ms ran inside it)" if ended >= began else "")
 
 
 def ice_servers():
@@ -5874,6 +5908,7 @@ def tunnel():
 async def serve():
     """The owner line and the public line: two ports, one process, so both share the models already on the GPU."""
     lines = [(make_app(make_stream()), C.SERVER_PORT), (make_app(make_stream(True), public=True), C.PUBLIC_PORT)]
+    stalls = asyncio.create_task(watch_loop_stalls())  # noqa: F841 (held so the task lives as long as the servers)
     await asyncio.gather(*(uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")).serve()
                            for app, port in lines))
 

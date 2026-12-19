@@ -72,6 +72,9 @@ _STT_SEARCH_NORMALIZE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"สต(?:๊อก|็อค|อค)"), "สต็อก"),
     (re.compile(r"ซีเรียลัมเบอร์|ซีเริ่มอัมเบอร์|ซีเรียสอัมเบอร์"), " ซีเรียลนัมเบอร์ serial "),
     (re.compile(r"ไฟโฟ|ฟีโฟ|(?:ระบบ|แบบ|ต้นทุน)\s*ไฮโซ"), " fifo ต้นทุน fifo "),
+    # 2026-12-19 21:10 call: "เรามีต้นทุนเข้าก่อนออกก่อนไหม" stayed one Thai token with no link to fifo, so a
+    # stock-cost repair note outranked faq-cost-fifo-fefo and the answer was "no confirmed info"; "ไฟโฟ" found it
+    (re.compile(r"เข้าก่อน\s*-?\s*ออกก่อน"), " เข้าก่อนออกก่อน fifo "),
     (re.compile(r"ทำร้านต้นทุน|จำนวนต้นทุน|กำหนดท่อนทุน"), " คำนวณต้นทุน ประเภทต้นทุน "),
     (re.compile(r"ถูกรูปแบบ|ถูกบัญชี|ถูกผังบัญชี"), " ผูกรูปแบบ ผูกบัญชี ผูกผังบัญชี "),
     (re.compile(r"พีโอเอส"), " pos "),

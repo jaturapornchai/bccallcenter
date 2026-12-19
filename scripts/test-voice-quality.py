@@ -1271,6 +1271,8 @@ def test_thai_custom_segmentation_and_pgvector_hybrid():
         assert expected in seg, f"missing custom Thai token {expected!r} in: {seg}"
     promo_toks = _tokenize_query("ซื้อสองแถมหนึ่งตั้งค่ายังไง", expand_synonyms=False)
     assert "โปรโมชัน" in promo_toks and "ซื้อครบแถม" in promo_toks, f"buy-get normalization failed: {promo_toks}"
+    fifo_toks = _tokenize_query("เรามีต้นทุนเข้าก่อนออกก่อนไหม", expand_synonyms=False)
+    assert "เข้าก่อนออกก่อน" in fifo_toks and "fifo" in fifo_toks, f"เข้าก่อนออกก่อน must also search as fifo: {fifo_toks}"
 
     # 2. Fail-soft when pgvector disabled or unreachable (never crashes or blocks phone calls)
     disabled_pg = BrainPgVectorStore(enabled=False)
@@ -1285,6 +1287,9 @@ def test_thai_custom_segmentation_and_pgvector_hybrid():
         assert res["hybrid"] is True and res["hits"], f"expected pgvector hybrid hits: {res}"
         assert res["hits"][0]["slug"] in ("howto-pos-hardware-display-promo", "howto-price-center-discount-formula")
         assert all(h["audience"] == "user" for h in res["hits"]), "pgvector user search leaked dev note!"
+        # call 2026-12-19 21:10: the Thai wording got "no confirmed info" while "ไฟโฟ" got the FIFO answer
+        fifo = brain.search_with_meta("เรามีต้นทุนเข้าก่อนออกก่อนไหม", limit=3, audience="user")
+        assert fifo["hits"] and fifo["hits"][0]["slug"] == "faq-cost-fifo-fefo", f"FIFO FAQ missed: {fifo['hits'][:3]}"
 
         # Semantic OOV gate blocks unrelated queries with accidental keyword overlap
         oov_gold = brain.quick_answer("ราคาทองคำแท่งวันนี้บาทละเท่าไหร่ครับ", audience="user")
