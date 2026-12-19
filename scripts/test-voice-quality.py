@@ -278,6 +278,103 @@ def test_ears23_run_at_once_on_their_own_sessions():
     assert dt < 0.55, f"Ear 2 and Ear 3 must run at once (2 x 0.3 s), took {dt:.2f}s"
 
 
+TTS_LEVEL_NAMES = {
+    "_TTS_BP_SOS", "_tts_bandpass", "_tts_envelope", "_tts_speech_rms", "_tts_shape", "level",
+    "TTS_STREAM_CTX_S", "_EL_SPEECH_RMS", "_note_voice_rms", "level_pieces",
+}
+
+
+def tts_level_scope(names=(), extra=None):
+    from collections import deque
+
+    from scipy.ndimage import maximum_filter1d, uniform_filter1d
+    from scipy.signal import butter, sosfiltfilt
+    return load_symbols(TTS_LEVEL_NAMES | set(names), extra_scope={
+        "deque": deque, "butter": butter, "sosfiltfilt": sosfiltfilt,
+        "uniform_filter1d": uniform_filter1d, "maximum_filter1d": maximum_filter1d, **(extra or {}),
+    })
+
+
+def fake_tts_speech(seconds, seed=0):
+    """Syllable-like bursts of noise with short pauses, at 24 kHz."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(seconds * C.TTS_SAMPLE_RATE)) / C.TTS_SAMPLE_RATE
+    envelope = np.clip(np.sin(2 * np.pi * 3.1 * t), 0, None) ** 2 * (0.6 + 0.4 * np.sin(2 * np.pi * 0.4 * t))
+    return (0.25 * envelope * rng.standard_normal(t.size)).astype(np.float32)
+
+
+def test_level_pieces_join_into_one_pass_over_the_phrase():
+    scope = tts_level_scope()
+    x = fake_tts_speech(4.0)
+    chunk = int(0.12 * C.TTS_SAMPLE_RATE)
+    pulled = []
+
+    def chunks():
+        for i in range(0, x.size, chunk):
+            pulled.append(i)
+            yield x[i:i + chunk].reshape(1, -1)
+
+    history = scope["deque"]([0.2] * 8, maxlen=64)
+    gen = scope["level_pieces"](chunks(), head_s=0.6, step_s=0.5, voice_rms=history)
+    first = next(gen)
+    head_in = len(pulled) * chunk / C.TTS_SAMPLE_RATE
+    assert 0.8 <= head_in < 0.95, f"first piece must wait for head + context (0.8 s), had {head_in:.2f} s"
+    pieces = [first, *gen]
+    joined = np.concatenate(pieces)
+    assert joined.size == x.size and len(pieces) >= 5, (joined.size, x.size, len(pieces))
+    one_pass = scope["_tts_shape"](scope["_tts_bandpass"](x), 0.2)
+    err = float(np.max(np.abs(joined - one_pass)))
+    assert err < 1e-5, f"pieces must join into one pass over the phrase, max error {err:.1e}"
+    assert len(history) == 9, "the phrase's own level joins the voice's history"
+
+    short = fake_tts_speech(0.5, seed=1)
+    out = list(scope["level_pieces"](iter([short.reshape(1, -1)]), head_s=0.6, step_s=0.5))
+    assert len(out) == 1 and np.allclose(out[0], scope["level"](short)), "a phrase shorter than its head is levelled whole"
+
+
+def test_stream_bot_out_plays_elevenlabs_pieces_before_the_phrase_is_done():
+    class Outputs:
+        def __init__(self, *args):
+            self.args = args
+
+    x = fake_tts_speech(3.0, seed=2)
+    chunk = int(0.12 * C.TTS_SAMPLE_RATE)
+    state = {"fail": False, "speak": 0}
+
+    class FakeElevenLabs:
+        def stream_pcm24k(self, text, lang=None, emotion="friendly"):
+            if state["fail"]:
+                raise RuntimeError("ElevenLabs HTTP 429")
+            for i in range(0, x.size, chunk):
+                yield x[i:i + chunk].reshape(1, -1)
+
+    def fake_speak(text, lang_override=None, emotion="friendly"):
+        state["speak"] += 1
+        return np.ones((1, 240), np.float32)
+
+    cfg = types.SimpleNamespace(TTS_SAMPLE_RATE=C.TTS_SAMPLE_RATE, TTS_RMS=C.TTS_RMS, TTS_STREAM_HEAD_S=0.6, TTS_STREAM_STEP_S=0.5)
+    scope = tts_level_scope(("stream_bot_out", "bot_out"), {
+        "C": cfg, "tts": ("elevenlabs", FakeElevenLabs()),
+        "_CLOUD_TTS_DOWN_CALLS": set(), "_CLOUD_TTS_QUOTA_UNTIL": 0.0, "call_id": lambda: "sip-1-test", "CALL_LANG": {},
+        "_prepare_tts_text": lambda text, lang: text.strip(), "speak": fake_speak, "AdditionalOutputs": Outputs,
+        "masked": lambda s: s,
+    })
+    voiced = []
+    outs = list(scope["stream_bot_out"]("ราคาเริ่มต้นสองหมื่นห้าพันบาทครับ", lead=0.15, voiced=voiced))
+    (sr, head), ev = outs[0]
+    assert ev.args[0]["kind"] == "bot" and ev.args[0]["dur"] == 0 and len(voiced) == 1, ev.args
+    assert len(outs) >= 4 and all(isinstance(o[1], np.ndarray) for o in outs[1:]), "later pieces carry audio only"
+    lead = int(round(0.15 * C.TTS_SAMPLE_RATE))
+    assert head.shape[-1] + sum(o[1].shape[-1] for o in outs[1:]) == lead + x.size and state["speak"] == 0
+
+    state["fail"] = True
+    outs = list(scope["stream_bot_out"]("ราคาเริ่มต้นครับ"))
+    assert len(outs) == 1 and state["speak"] == 1 and outs[0][0][1].shape == (1, 240), "a failed stream falls back to speak()"
+    state["fail"], cfg.TTS_STREAM_HEAD_S = False, 0
+    outs = list(scope["stream_bot_out"]("ราคาเริ่มต้นครับ"))
+    assert len(outs) == 1 and state["speak"] == 2, "TTS_STREAM_HEAD_S=0 keeps the whole phrase"
+
+
 def test_warm_up_runs_every_stt_model_without_long_whisper_decode():
     heard = []
 
@@ -292,7 +389,7 @@ def test_warm_up_runs_every_stt_model_without_long_whisper_decode():
     scope = load_symbols({"warm_up"}, extra_scope={
         "stt": Ear("live"), "EAR23_STT": (Ear("th-TH"), Ear("th-mix")), "final_stt": Ear("whisper"),
         "llm_tokens": lambda *a: iter(()), "TOOL_SPECS": [], "FILLERS": {}, "FILLER_TEXT": {},
-        "_WARMUP_FILLER_KEYS": (), "speak": lambda *a, **k: b"",
+        "_WARMUP_FILLER_KEYS": (), "speak": lambda *a, **k: b"", "_EL_SPEECH_RMS": (),
     })
     scope["warm_up"]()
     sessions = {name: has_sound for name, has_sound, _ in heard if name in ("th-TH", "th-mix")}
@@ -1585,6 +1682,7 @@ def test_cloud_tts_failure_falls_back_to_local_voice():
         "OmniVoiceGenerationConfig": lambda **kw: kw,
         "librosa": types.SimpleNamespace(effects=types.SimpleNamespace(trim=lambda arr, top_db: (arr, (0, arr.size)))),
         "level": lambda arr: arr,
+        "_note_voice_rms": lambda arr: None,
         "_prepare_tts_text": lambda text, lang: text.strip(),
         "CALL_LANG": {},
         "call_id": lambda: state["cid"],
@@ -1646,6 +1744,8 @@ TESTS = [
     test_ear1_gpu_busy_fast_fails_without_domino_timeout,
     test_ears23_run_at_once_on_their_own_sessions,
     test_warm_up_runs_every_stt_model_without_long_whisper_decode,
+    test_level_pieces_join_into_one_pass_over_the_phrase,
+    test_stream_bot_out_plays_elevenlabs_pieces_before_the_phrase_is_done,
     test_process_audio_dedup_and_short_glitch_filter,
     test_legacy_mcp_tools_hidden_from_llm_when_fast_tools_present,
     test_config_and_source_invariants,

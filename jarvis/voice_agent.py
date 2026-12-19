@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 import warnings
-from collections import defaultdict
+from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
 from decimal import ROUND_HALF_UP, Decimal
@@ -1367,30 +1367,33 @@ def _local_tts_voice():
 _TTS_BP_SOS = butter(4, [110.0, 3500.0], btype="bandpass", fs=C.TTS_SAMPLE_RATE, output="sos")
 
 
-def level(arr):
-    """Clean telephony conditioning: DC removal, 110-3500 Hz zero-phase bandpass (anti-alias + rumble/hiss cut),
-    soft pause noise expander/gate, active-speech RMS normalization to C.TTS_RMS, smooth 0.78 peak limiter,
-    and 6ms cosine edge fades."""
+def _tts_bandpass(arr):
+    """DC removal and the 110-3500 Hz zero-phase bandpass (anti-alias + rumble/hiss cut) of level()."""
     arr = np.asarray(arr, dtype=np.float32).reshape(-1)
-    sr = C.TTS_SAMPLE_RATE
-    if arr.size < 64:
-        return arr
     arr = arr - float(np.mean(arr))
-    if arr.size > 32:
-        arr = sosfiltfilt(_TTS_BP_SOS, arr).astype(np.float32)
-    env_win = max(1, int(0.015 * sr))
-    rms_env = np.sqrt(np.maximum(uniform_filter1d(arr * arr, env_win), 1e-12))
+    return sosfiltfilt(_TTS_BP_SOS, arr).astype(np.float32) if arr.size > 32 else arr
+
+
+def _tts_envelope(arr):
+    return np.sqrt(np.maximum(uniform_filter1d(arr * arr, max(1, int(0.015 * C.TTS_SAMPLE_RATE))), 1e-12))
+
+
+def _tts_speech_rms(arr):
+    """RMS of the active speech in bandpassed audio, None when there is no speech to level."""
+    rms_env = _tts_envelope(arr)
     peak_env = float(np.max(rms_env))
     if peak_env < 1e-4:
-        return np.zeros_like(arr)
+        return None
     active_mask = rms_env > max(0.012, peak_env * 0.12)
-    speech_rms = (
-        float(np.sqrt(np.mean(arr[active_mask] ** 2)))
-        if np.any(active_mask)
-        else float(np.sqrt(np.mean(arr ** 2)))
-    )
-    if speech_rms < 1e-4:
-        return np.zeros_like(arr)
+    speech_rms = float(np.sqrt(np.mean(arr[active_mask] ** 2))) if np.any(active_mask) else float(np.sqrt(np.mean(arr ** 2)))
+    return speech_rms if speech_rms >= 1e-4 else None
+
+
+def _tts_shape(arr, speech_rms, fade_in=True, fade_out=True):
+    """Soft pause noise expander, active-speech RMS normalization to C.TTS_RMS, smooth 0.78 peak limiter and
+    6 ms cosine edge fades of bandpassed audio, for a given speech_rms (one phrase keeps one)."""
+    sr = C.TTS_SAMPLE_RATE
+    rms_env = _tts_envelope(arr)
     # Soft noise expander for room hiss / breath pauses (smooth S-curve down to -28 dB floor)
     gate_hi = speech_rms * 0.20
     gate_lo = speech_rms * 0.06
@@ -1407,10 +1410,73 @@ def level(arr):
     fade = min(int(0.006 * sr), arr.size // 4)
     if fade > 1:
         ramp = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fade, dtype=np.float32)))
-        arr[:fade] *= ramp
-        arr[-fade:] *= ramp[::-1]
+        if fade_in:
+            arr[:fade] *= ramp
+        if fade_out:
+            arr[-fade:] *= ramp[::-1]
     return arr
 
+
+def level(arr):
+    """Clean telephony conditioning: DC removal, 110-3500 Hz zero-phase bandpass (anti-alias + rumble/hiss cut),
+    soft pause noise expander/gate, active-speech RMS normalization to C.TTS_RMS, smooth 0.78 peak limiter,
+    and 6ms cosine edge fades."""
+    arr = np.asarray(arr, dtype=np.float32).reshape(-1)
+    if arr.size < 64:
+        return arr
+    arr = _tts_bandpass(arr)
+    speech_rms = _tts_speech_rms(arr)
+    return np.zeros_like(arr) if speech_rms is None else _tts_shape(arr, speech_rms)
+
+
+TTS_STREAM_CTX_S = 0.2  # audio on each side of a piece: level()'s filters and windows settle well inside it
+# whole-phrase speech RMS of recent ElevenLabs phrases. One voice keeps one level: on 810 cached phrases 90% were
+# within -1.4..+1.1 dB of their median, while the first 0.8 s of a phrase, louder than the rest, was off by -0.6..+3.2 dB
+_EL_SPEECH_RMS = deque(maxlen=64)
+
+
+def _note_voice_rms(raw, history=_EL_SPEECH_RMS):
+    if (rms := _tts_speech_rms(_tts_bandpass(raw))) is not None:
+        history.append(rms)
+
+
+def level_pieces(chunks, head_s=None, step_s=None, voice_rms=None):
+    """level() for a phrase still arriving: the first piece goes out once head_s seconds of audio are in, then one
+    piece per step_s, each conditioned with TTS_STREAM_CTX_S of audio before and after it, so the pieces join into
+    one pass over the whole phrase (scripts/tts-latency-bench.py checks the joins). The whole phrase is not there to
+    measure, so its speech RMS is the median of `voice_rms` (8 phrases or more), else the head's, and the phrase
+    then joins `voice_rms`. A phrase shorter than its head is levelled whole, as before."""
+    sr = C.TTS_SAMPLE_RATE
+    head = int((C.TTS_STREAM_HEAD_S if head_s is None else head_s) * sr)
+    step = int((C.TTS_STREAM_STEP_S if step_s is None else step_s) * sr)
+    ctx = int(TTS_STREAM_CTX_S * sr)
+    parts, size, raw, sent, speech_rms = [], 0, np.zeros(0, np.float32), 0, None
+
+    def piece(end, last=False):
+        lo, hi = max(0, sent - ctx), min(raw.size, end + ctx)
+        return _tts_shape(_tts_bandpass(raw[lo:hi]), speech_rms, fade_in=sent == 0, fade_out=last)[sent - lo:end - lo]
+
+    for chunk in chunks:
+        parts.append(np.asarray(chunk, dtype=np.float32).reshape(-1))
+        size += parts[-1].size
+        if size - sent < (step if sent else head) + ctx:
+            continue
+        raw = np.concatenate(parts)
+        parts = [raw]
+        if speech_rms is None:
+            speech_rms = float(np.median(voice_rms)) if voice_rms is not None and len(voice_rms) >= 8 else None
+        if speech_rms is None and (speech_rms := _tts_speech_rms(_tts_bandpass(raw))) is None:
+            continue  # nothing but silence so far: keep waiting
+        yield piece(raw.size - ctx)
+        sent = raw.size - ctx
+    raw = np.concatenate(parts) if parts else raw
+    if not sent:
+        if raw.size:
+            yield level(raw)
+    elif raw.size > sent:
+        yield piece(raw.size, last=True)
+    if voice_rms is not None and raw.size:
+        _note_voice_rms(raw, voice_rms)
 
 def _prepare_tts_text(text, lang):
     if lang == "th":
@@ -1474,6 +1540,8 @@ def speak(text, lang_override=None, emotion="friendly"):
         cloud_tts = active_tts[1]
         try:
             arr = cloud_tts.synthesize_pcm24k(norm, lang=lang, emotion=emotion).reshape(-1)
+            if active_tts[0] == "elevenlabs" and arr.size:
+                _note_voice_rms(arr)  # warm-up's fillers give level_pieces() the voice's level before the first call
             return level(arr).reshape(1, -1) if arr.size else _tts_silence()
         except Exception as exc:
             err_s = str(exc)
@@ -1491,22 +1559,48 @@ def speak(text, lang_override=None, emotion="friendly"):
     return out if out is not None else _tts_silence()
 
 
-def stream_bot_out(text, lang_override=None, lead=0.0, emotion="friendly"):
-    """Yield one seamless, level-normalized, edge-faded audio buffer per sentence so FastRTC's resampler
-    and the 20ms RTP pacer never suffer chunk-boundary clicks or mid-word underruns."""
+def stream_bot_out(text, lang_override=None, lead=0.0, emotion="friendly", voiced=None):
+    """Yield a sentence's audio. ElevenLabs phrases start once C.TTS_STREAM_HEAD_S of audio is in and go on in
+    level_pieces() pieces: whole-phrase synthesis kept the caller waiting for all of it (voice p50 0.69 s, p90 1.25 s
+    on 305 first phrases of a turn, 2026-12-10..18) while the first audio arrives at 0.16 s and the rest 10.8x faster
+    than it plays (scripts/tts-latency-bench.py, 2026-12-19). The 0.12 s chunks once yielded raw stuttered mid-word
+    (87bbe48); these pieces are levelled across their joins and keep half a second or more ahead of playback.
+    Anything else, or a stream that fails before its first piece, is one whole-phrase buffer from speak().
+    `voiced` (a list) gets the time the first audio went out."""
     cid = call_id() if "call_id" in globals() else ""
     lang = lang_override or CALL_LANG.get(cid) or "th"
     norm = _prepare_tts_text(text, lang)
     if not norm:
         return
-    yield bot_out(text, speak(text, lang_override=lang_override, emotion=emotion), lead=lead)
+    pieces, first = None, None
+    if (C.TTS_STREAM_HEAD_S > 0 and isinstance(tts, tuple) and tts[0] == "elevenlabs" and cid not in _CLOUD_TTS_DOWN_CALLS
+            and time.monotonic() >= _CLOUD_TTS_QUOTA_UNTIL):
+        pieces = level_pieces(tts[1].stream_pcm24k(norm, lang=lang, emotion=emotion), voice_rms=_EL_SPEECH_RMS)
+        try:
+            first = next(pieces, None)
+        except Exception as exc:  # speak() asks again and handles quota/down the usual way
+            log.warning("ElevenLabs stream failed before its first piece (%s): whole phrase instead", str(exc)[:160])
+    if first is None:
+        out = bot_out(text, speak(text, lang_override=lang_override, emotion=emotion), lead=lead)
+        if voiced is not None:
+            voiced.append(time.perf_counter())
+        yield out
+        return
+    if voiced is not None:
+        voiced.append(time.perf_counter())
+    yield bot_out(text, first, lead=lead, dur=0)  # dur 0: the page times the karaoke from the text
+    try:
+        for piece in pieces:
+            yield C.TTS_SAMPLE_RATE, piece.reshape(1, -1)  # emit() extends this phrase's playing window
+    except Exception:
+        log.exception("ElevenLabs stream broke mid-phrase: %s", masked(text))
 
 
-def bot_out(text, wav, lead=0.0, filler=False):  # carries exact audio duration (s); optional silent preroll prevents WebRTC/speaker clipping word 1
+def bot_out(text, wav, lead=0.0, filler=False, dur=None):  # carries exact audio duration (s); optional silent preroll prevents WebRTC/speaker clipping word 1
     arr = np.asarray(wav, dtype=np.float32).reshape(1, -1)
     pad = int(round(max(0.0, lead) * C.TTS_SAMPLE_RATE))
     out = np.concatenate((np.zeros((1, pad), np.float32), arr), axis=1) if pad else arr
-    ev = {"kind": "bot", "text": text, "dur": round(arr.size / C.TTS_SAMPLE_RATE, 2)}
+    ev = {"kind": "bot", "text": text, "dur": round(arr.size / C.TTS_SAMPLE_RATE, 2) if dur is None else dur}
     if filler:
         ev["filler"] = True
     if pad:
@@ -4568,10 +4662,12 @@ def reply(audio, public=False, hello=False):  # hello: greet() already cleared t
                     turn["prev_closed"] = closed
                     said.append(text)
                     emo = _detect_reply_emotion(heard, text) if on_phone() else "friendly"
-                    yield from stream_bot_out(text, lead=lead, emotion=emo)
-                    # which part is slow, per phrase: the boss writing it, the judge, the voice
-                    log.info("BOT  (%.2fs | boss %.2f judge %.2f voice %.2f): %s", time.perf_counter() - t0, got - mark,
-                             judged - got, time.perf_counter() - judged, masked(text))
+                    voiced = []
+                    yield from stream_bot_out(text, lead=lead, emotion=emo, voiced=voiced)
+                    voiced_at = voiced[0] if voiced else time.perf_counter()
+                    # which part is slow, per phrase: the boss writing it, the judge, the voice up to its first audio
+                    log.info("BOT  (%.2fs | boss %.2f judge %.2f voice %.2f): %s", voiced_at - t0, got - mark,
+                             judged - got, voiced_at - judged, masked(text))
                     mark = time.perf_counter()
             if reasoning_buf:
                 log.info(
@@ -4909,7 +5005,8 @@ def warm_up():
         name: speak(FILLER_TEXT[name], lang_override="en" if "_en" in name else "th")
         for name in _WARMUP_FILLER_KEYS
     })
-    log.info("warm-up done in %.1fs (%d pre-rendered fillers)", time.perf_counter() - t0, len(FILLERS))
+    log.info("warm-up done in %.1fs (%d pre-rendered fillers, ElevenLabs level from %d phrases)", time.perf_counter() - t0,
+             len(FILLERS), len(_EL_SPEECH_RMS))
 
 
 class BargeInReplyOnPause(ReplyOnPause):

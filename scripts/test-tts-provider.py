@@ -138,6 +138,7 @@ def load_scope():
         "_prepare_tts_text": lambda text, lang: (text or "").strip(),
         "_tts_silence": lambda: np.zeros((1, 24), np.float32),
         "level": lambda arr: np.asarray(arr, dtype=np.float32).reshape(-1),
+        "_note_voice_rms": lambda arr: None,
         "call_id": lambda: "call-1",
         "CALL_LANG": {},
         "FILLERS": fillers,

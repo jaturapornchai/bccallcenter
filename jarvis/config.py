@@ -321,6 +321,10 @@ TTS_SPEED = 0.88
 TTS_RMS = 0.14
 SENTENCE_GAP_S = 0.15  # silence before each sentence after the first of a reply. ponytail: a chosen value, not measured; tune it by ear
 TTS_SAMPLE_RATE = 24000
+# ElevenLabs phrases start playing once this much audio is in hand instead of after the whole phrase, then go out
+# in pieces of TTS_STREAM_STEP_S (voice_agent.level_pieces). 0 = whole phrase as before
+TTS_STREAM_HEAD_S = float(os.environ.get("TTS_STREAM_HEAD_S", "0.6"))
+TTS_STREAM_STEP_S = float(os.environ.get("TTS_STREAM_STEP_S", "0.5"))
 
 # --- Turn-taking (LiveKit-style endpointing on top of FastRTC's Silero VAD) ---
 # Silero drops speech bursts shorter than this. FastRTC's default 250 ms ends the turn at short
