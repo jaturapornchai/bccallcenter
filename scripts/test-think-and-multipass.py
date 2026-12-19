@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -91,6 +92,7 @@ def load_voice_agent_subset():
                 'data: {"choices":[{"delta":{"reasoning_content":"สรุปคำตอบ"}}]}',
                 'data: {"choices":[{"delta":{"content":"มีแบบซื้อครบแถม"}}]}',
                 'data: {"choices":[{"delta":{"content":"ในระบบครับ"}}]}',
+                'data: {"choices":[],"usage":{"prompt_tokens":1200,"prompt_cache_hit_tokens":1024,"completion_tokens":9}}',
                 'data: [DONE]',
             ]
             return FakeStreamResponse(chunks)
@@ -112,6 +114,7 @@ def load_voice_agent_subset():
     scope = {
         "re": re,
         "json": json,
+        "time": time,
         "C": cfg,
         "log": quiet,
         "DEEPSEEK": FakeHttpClient(),
@@ -180,6 +183,17 @@ def main():
     assert b0["reasoning_effort"] == "low"
     assert "temperature" not in b0, "temperature must be omitted when reasoning_effort != none"
     assert b0["max_tokens"] >= 1024
+
+    # 6b. every boss call reports its first-word time and DeepSeek's cache use (stream_options only on api.deepseek.com)
+    assert b0.get("stream_options") == {"include_usage": True}, f"usage not asked for: {b0.get('stream_options')}"
+    stats = {}
+    "".join(deepseek_tokens([{"role": "user", "content": "hi"}], [], tools=None, stats=stats))
+    assert stats["usage"]["prompt_cache_hit_tokens"] == 1024 and stats["usage"]["completion_tokens"] == 9, stats
+    assert 0 <= stats["first_word_s"] <= stats["done_s"], stats
+    cfg.DEEPSEEK_URL = "https://ollama.com/v1"
+    "".join(deepseek_tokens([{"role": "user", "content": "hi"}], [], tools=None))
+    assert "stream_options" not in sent_bodies[-1], "other OpenAI-style hosts get the request as before"
+    cfg.DEEPSEEK_URL = "https://api.deepseek.com/v1"
 
     rbuf_none = []
     "".join(deepseek_tokens(

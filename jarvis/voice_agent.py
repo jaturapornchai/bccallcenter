@@ -2525,9 +2525,11 @@ def deepseek_tokens(
     *,
     reasoning_effort="none",
     reasoning_out=None,
+    stats=None,
 ):
     """The boss on Ollama Cloud / DeepSeek (OpenAI-style SSE). A tool call arrives in pieces (id and name first,
-    then bits of its JSON arguments), so calls are put together when the stream ends."""
+    then bits of its JSON arguments), so calls are put together when the stream ends. Each call logs how long the
+    first word and the whole answer took and how much of the input DeepSeek had cached; `stats` gets the same."""
     eff = str(reasoning_effort or "none").strip().lower()
     if eff not in ("none", "low", "high", "max"):
         eff = "none"
@@ -2544,7 +2546,10 @@ def deepseek_tokens(
         **({"max_tokens": eff_max_tokens} if eff_max_tokens else {}),
         **({"tools": tools} if tools else {}),
         **({"tool_choice": choice} if tools and choice else {}),  # "none", or a named tool
+        **({"stream_options": {"include_usage": True}} if "api.deepseek.com" in C.DEEPSEEK_URL else {}),
     }
+    stats = {} if stats is None else stats
+    t_req = time.perf_counter()
     parts, held, markup = {}, "", ""  # held: a tail that may be the start of DSML; markup: the DSML itself
     with DEEPSEEK.stream("POST", f"{C.DEEPSEEK_URL}/chat/completions", json=body, timeout=C.DEEPSEEK_TIMEOUT,
                       headers={"Authorization": f"Bearer {C.DEEPSEEK_API_KEY}"}) as r:
@@ -2552,8 +2557,12 @@ def deepseek_tokens(
         for line in r.iter_lines():
             if not line.startswith("data: ") or line == "data: [DONE]":
                 continue
-            for ch in json.loads(line[6:]).get("choices") or []:
+            event = json.loads(line[6:])
+            stats["usage"] = event.get("usage") or stats.get("usage") or {}
+            for ch in event.get("choices") or []:
                 delta = ch.get("delta") or {}
+                if "first_word_s" not in stats and (delta.get("content") or delta.get("tool_calls")):
+                    stats["first_word_s"] = time.perf_counter() - t_req
                 if delta.get("reasoning_content"):
                     if isinstance(reasoning_out, list):
                         reasoning_out.append(delta["reasoning_content"])
@@ -2577,6 +2586,11 @@ def deepseek_tokens(
                 cut = len(held) if cut == -1 or len(held) - cut > 12 else cut
                 yield held[:cut]
                 held = held[cut:]
+    stats["done_s"] = time.perf_counter() - t_req
+    use = stats["usage"] if isinstance(stats.get("usage"), dict) else {}
+    log.info("LLM %s: first word %.2fs, done %.2fs, input %s tokens (%s cached), output %s",
+             body["model"], stats.get("first_word_s", stats["done_s"]), stats["done_s"], use.get("prompt_tokens", "?"),
+             use.get("prompt_cache_hit_tokens", "?"), use.get("completion_tokens", "?"))
     yield held
     if markup and not parts and tools:  # with no tools offered there is nothing to run: the markup just goes
         log.info("DeepSeek wrote its tool call as text: %s", ", ".join(c["name"] for c in dsml_calls(markup)) or "none whole")
