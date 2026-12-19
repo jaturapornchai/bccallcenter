@@ -30,9 +30,13 @@ import bisect
 import datetime as dt
 import json
 import math
+import os
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -260,9 +264,24 @@ def thai3(end_kind, question: float, open_: float, incomplete: float) -> tuple:
     return min(pauses.values()), lambda text: pauses[end_kind(text())]
 
 
-def make_policies(rules: dict, grid: bool) -> dict:
+def with_turn_done(end_kind, p_done, hi: float, lo: float, question: float, open_: float, incomplete: float) -> tuple:
+    """thai3, except a turn the rule calls "open" ends at the question pause when p_done(text) >= hi and waits the
+    incomplete pause when p_done(text) <= lo (p_done: TurnDone, Gemini Decision 2)."""
+    def pause_for(text):
+        t = text()
+        kind = end_kind(t)
+        if kind != "open":
+            return question if kind == "question" else incomplete
+        p = p_done(t)
+        if p is None:
+            return open_
+        return question if p >= hi else incomplete if p <= lo else open_
+    return question, pause_for
+
+
+def make_policies(rules: dict, grid: bool, p_done=None) -> dict:
     """baseline = the live phone rule; fixed-* = one pause for every turn (the speed/cut trade-off curve);
-    thai3-Q-O-I = the turn-end kinds, a grid of them with --grid."""
+    thai3-Q-O-I = the turn-end kinds, a grid of them with --grid; d2-HI-LO = thai3 + Gemini Decision 2 (--decision)."""
     base, slow = C.SIP_PAUSE_SILENCE_S, C.SIP_INCOMPLETE_PAUSE_S
     is_incomplete, end_kind = rules["_is_incomplete_thai_tail"], rules["_thai_turn_end_kind"]
     policies = {"baseline": (base, lambda text: slow if is_incomplete(text()) else base)}
@@ -274,6 +293,10 @@ def make_policies(rules: dict, grid: bool) -> dict:
         combos |= {(q, o, slow) for q in (0.45, 0.55) for o in (0.7, 0.8, 0.9, 1.0, 1.1)}
     for q, o, i in sorted(combos):
         policies[f"thai3-{q:.2f}-{o:.2f}-{i:.2f}"] = thai3(end_kind, q, o, i)
+    if p_done:
+        for hi in (0.8, 0.9, 0.95):
+            for lo in (0.0, 0.05, 0.15):
+                policies[f"d2-{hi:.2f}-{lo:.2f}"] = with_turn_done(end_kind, p_done, hi, lo, *configured)
     return policies
 
 
@@ -299,6 +322,61 @@ class LiveText:
         for k in range(0, x.size, SR16):  # 1 s pieces keep the stream's long-speech roll like the live feed
             text = stream.accept(x[k:k + SR16])
         return text
+
+    def save(self) -> None:
+        self.path.write_text(json.dumps(self.cache, ensure_ascii=False), encoding="utf-8")
+
+
+DECISION_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
+TURN_DONE_QUESTION = {"done": {
+    "type": "noul",
+    "instructions": ("This is the live speech-to-text of a Thai caller on a support line for accounting software, "
+                     "taken when the caller paused. Has the caller finished what they wanted to say, so the agent "
+                     "should answer now?"),
+    "criteria": {"true_description": "finished: a complete question or request, the agent should answer now",
+                 "false_description": "not finished: the caller is mid-sentence, listing, or about to say more"}}}
+LONG_NUMBER_RE = re.compile(r"[0-9๐-๙](?:[ -]?[0-9๐-๙]){6,}")  # 7+ digits: phone/ID numbers, not prices
+
+
+class TurnDone:
+    """Gemini Decision 2's probability that a Thai partial is a finished turn (Decisions API), cached on disk."""
+
+    def __init__(self, cache_path: Path, api_key: str, model: str = "gemini-decision-2") -> None:
+        self.path, self.key, self.model = cache_path, api_key, model
+        self.cache = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
+
+    @staticmethod
+    def masked(text: str) -> str:
+        """Phone-number-like digit runs never leave the machine."""
+        return LONG_NUMBER_RE.sub("<เลข>", (text or "").strip())
+
+    def ask(self, text: str) -> float:
+        body = json.dumps({"model": self.model, "input": text, "questions": TURN_DONE_QUESTION}).encode()
+        req = urllib.request.Request(DECISION_URL, body, {"x-goog-api-key": self.key, "Content-Type": "application/json"})
+        for wait in (1, 4, 16, None):
+            try:
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    return float(json.load(r)["answers"]["done"]["noul"])
+            except urllib.error.HTTPError as e:
+                if e.code != 429 or wait is None:
+                    raise
+                time.sleep(wait)
+
+    def prefetch(self, texts, workers: int = 4) -> None:
+        todo = sorted({self.masked(t) for t in texts} - {""} - self.cache.keys())
+        try:
+            with ThreadPoolExecutor(workers) as pool:
+                for text, p in zip(todo, pool.map(self.ask, todo)):
+                    self.cache[text] = p
+        finally:
+            self.save()
+
+    def __call__(self, text: str):
+        """None when there are no words to judge (the rule-based kind decides then)."""
+        t = self.masked(text)
+        if t and t not in self.cache:
+            self.cache[t] = self.ask(t)
+        return self.cache[t] if t else None
 
     def save(self) -> None:
         self.path.write_text(json.dumps(self.cache, ensure_ascii=False), encoding="utf-8")
@@ -375,6 +453,9 @@ def main() -> None:
     ap.add_argument("--threads", type=int, default=2, help="OpenThai CPU threads (live calls keep the rest)")
     ap.add_argument("--force", action="store_true", help="run even while a call is active")
     ap.add_argument("--grid", action="store_true", help="replay a grid of thai3 pauses, not just the configured one")
+    ap.add_argument("--decision", action="store_true",
+                    help="also replay thai3 + Gemini Decision 2 (sends the cached partials, long numbers masked, "
+                         "to the Decisions API with GEMINI_LIVE_API_KEY)")
     args = ap.parse_args()
     if not args.force and not system_idle():
         sys.exit("a call is active; rerun when the line is idle (or --force)")
@@ -383,7 +464,13 @@ def main() -> None:
     with open(LOG_PATH, encoding="utf-8", errors="ignore") as f:
         calls = parse_log(f)
     wavs = sorted(REC_DIR.glob("*.wav"))[: args.limit or None]
-    policies, live, used = make_policies(load_live_rules(), args.grid), LiveText(OUT_DIR / "text_cache.json", args.threads), set()
+    live, used, p_done = LiveText(OUT_DIR / "text_cache.json", args.threads), set(), None
+    if args.decision:
+        if not os.environ.get("GEMINI_LIVE_API_KEY"):
+            sys.exit("--decision needs GEMINI_LIVE_API_KEY (.env.local)")
+        p_done = TurnDone(OUT_DIR / "decision_cache.json", os.environ["GEMINI_LIVE_API_KEY"])
+        p_done.prefetch(live.cache.values())  # the partials replay already decoded, asked in parallel
+    policies = make_policies(load_live_rules(), args.grid, p_done)
     real_all, sim_all, fid_real, skipped = [], {p: [] for p in policies}, [], []
     for wav in wavs:
         sid = wav.stem
@@ -398,6 +485,8 @@ def main() -> None:
         for name, rows in sims.items():
             sim_all[name] += rows
     live.save()
+    if p_done:
+        p_done.save()
     report(real_all, sim_all, fid_real, skipped, [w.stem for w in wavs], args.answer_window)
 
 

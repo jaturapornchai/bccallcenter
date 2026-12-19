@@ -104,6 +104,26 @@ def test_thai3_policy_pauses_by_kind():
     assert pause_for(lambda: "อยากรู้ว่า") == 1.35
 
 
+def test_decision_policy_only_reshapes_open_turns():
+    kind = eb.load_live_rules()["_thai_turn_end_kind"]
+    p = {"สอบถามเรื่องโปรโมชั่นครับ": 0.97, "ใช้โปรแกรมอยู่ครับ": 0.02, "พอดีว่าใช้อยู่ครับ": 0.5}
+    asked = []
+    def p_done(t):
+        asked.append(t)
+        return p.get(t)
+    _, pause_for = eb.with_turn_done(kind, p_done, 0.9, 0.05, 0.55, 0.9, 1.35)
+    assert pause_for(lambda: "สอบถามเรื่องโปรโมชั่นครับ") == 0.55  # sure it is done: answer at the question pause
+    assert pause_for(lambda: "ใช้โปรแกรมอยู่ครับ") == 1.35  # sure it is not: wait like a trailing connector
+    assert pause_for(lambda: "พอดีว่าใช้อยู่ครับ") == 0.9  # unsure: thai3's open pause
+    assert pause_for(lambda: "ราคาเท่าไหร่ครับ") == 0.55 and pause_for(lambda: "อยากรู้ว่า") == 1.35
+    assert "ราคาเท่าไหร่ครับ" not in asked and "อยากรู้ว่า" not in asked, "question/incomplete never call the API"
+
+
+def test_long_numbers_are_masked_before_the_api():
+    assert eb.TurnDone.masked(" เบอร์ 081-234-5678 ครับ ") == "เบอร์ <เลข> ครับ"
+    assert eb.TurnDone.masked("ราคา 30000 บาท") == "ราคา 30000 บาท"
+
+
 def test_halves_split_by_session_time():
     rows = [{"session": "100-a", "cut_early": True, "pause": 0.5},
             {"session": "200-b", "cut_early": False, "pause": 1.0}]
