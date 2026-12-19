@@ -5,6 +5,8 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("eot_bench", ROOT / "scripts" / "eot-bench.py")
 eb = importlib.util.module_from_spec(spec)
@@ -108,9 +110,9 @@ def test_decision_policy_only_reshapes_open_turns():
     kind = eb.load_live_rules()["_thai_turn_end_kind"]
     p = {"สอบถามเรื่องโปรโมชั่นครับ": 0.97, "ใช้โปรแกรมอยู่ครับ": 0.02, "พอดีว่าใช้อยู่ครับ": 0.5}
     asked = []
-    def p_done(t):
-        asked.append(t)
-        return p.get(t)
+    def p_done(turn):
+        asked.append(turn())
+        return p.get(turn())
     _, pause_for = eb.with_turn_done(kind, p_done, 0.9, 0.05, 0.55, 0.9, 1.35)
     assert pause_for(lambda: "สอบถามเรื่องโปรโมชั่นครับ") == 0.55  # sure it is done: answer at the question pause
     assert pause_for(lambda: "ใช้โปรแกรมอยู่ครับ") == 1.35  # sure it is not: wait like a trailing connector
@@ -120,8 +122,40 @@ def test_decision_policy_only_reshapes_open_turns():
 
 
 def test_long_numbers_are_masked_before_the_api():
-    assert eb.TurnDone.masked(" เบอร์ 081-234-5678 ครับ ") == "เบอร์ <เลข> ครับ"
+    assert eb.TurnDone.masked(" เบอร์ 123-456-7890 ครับ ") == "เบอร์ <เลข> ครับ"
     assert eb.TurnDone.masked("ราคา 30000 บาท") == "ราคา 30000 บาท"
+
+
+def test_voice_clip_is_what_a_live_request_would_have():
+    x16 = np.arange(20 * eb.SR16, dtype=np.float32)
+    turn = eb.Turn(2.0, 10.0, lambda s, e: "โทรมาสอบถามครับ", "sid-1", x16)
+    clip = turn.clip()
+    assert clip[0] == (10.0 - eb.CLIP_S) * eb.SR16, "the turn's last CLIP_S seconds"
+    assert clip.size == int((eb.CLIP_S + eb.CLIP_TAIL_S) * eb.SR16), "plus the start of the pause, nothing later"
+    assert eb.Turn(9.0, 10.0, None, "", x16).clip()[0] == (9.0 - 0.1) * eb.SR16, "a short turn starts at its first word"
+    assert turn.key == "sid-1|2.00|10.00" and turn() == "โทรมาสอบถามครับ"
+
+
+def test_decision_payload_per_input_mode():
+    td = eb.TurnDone(Path("unused.json"), "")
+    turn = eb.Turn(0.0, 1.0, lambda s, e: "เบอร์ 1234567 ครับ", "", np.zeros(2 * eb.SR16, dtype=np.float32))
+    assert td.payload(turn, "text") == "เบอร์ <เลข> ครับ"
+    voice = td.payload(turn, "audio")
+    assert len(voice) == 1 and voice[0]["type"] == "audio" and voice[0]["mime_type"] == "audio/wav"
+    both = td.payload(turn, "both")
+    assert both[0] == {"type": "text", "text": "Live speech-to-text so far: เบอร์ <เลข> ครับ\n"} and both[1] == voice[0]
+
+
+def test_budget_cap_stops_before_sending():
+    td = eb.TurnDone(Path("unused.json"), "no-key", budget_usd=0.01)
+    td.tokens = 100_001  # $0.0100001 spent
+    try:
+        td.ask("ราคาเท่าไหร่ครับ")
+    except SystemExit as e:
+        assert "budget" in str(e)
+    else:
+        raise AssertionError("a run past its budget must stop, not call the API")
+    assert td.tokens == 100_001
 
 
 def test_halves_split_by_session_time():

@@ -224,10 +224,11 @@ node scripts/wav-analyze.mjs <sessionId> --transcribe
 # 6.1 วัดการตัดจบเทิร์นภาษาไทยจากสายจริง (EOT Bench: ติดป้ายเทิร์นที่ถูกตัดก่อนลูกค้าพูดจบจากไฟล์เสียง 2 ช่อง + log
 #     แล้วเล่นสายซ้ำเทียบกติการอเงียบแบบต่างๆ ออฟไลน์; รันตอนไม่มีสาย ผลอยู่ใน data/eot/summary.json
 #     --grid เล่นซ้ำตารางค่ารอของกติกา thai3 ทุกชุด และสรุปแยกครึ่งสายเก่า/ใหม่เพื่อเช็กว่าค่าที่เลือกไม่ได้เข้าข้างสายชุดเดียว
-#     --decision ให้ Gemini Decision 2 ช่วยตัดสินประโยคทั่วไปว่าจบหรือยัง (ส่งข้อความ partial ที่ปิดเลข 7 หลักขึ้นไปแล้ว
-#     ด้วย GEMINI_LIVE_API_KEY, แคชใน data/eot/decision_cache.json))
+#     --decision text,audio,both ให้ Gemini Decision 2 ช่วยตัดสินประโยคทั่วไปว่าจบหรือยัง จากข้อความ partial (ปิดเลข 7 หลัก
+#     ขึ้นไป) / เสียงลูกค้า 4 วิท้ายประโยค / ทั้งสองอย่าง ด้วย GEMINI_LIVE_API_KEY; แคชใน data/eot/decision_cache.json
+#     รันซ้ำไม่เสียเงิน และหยุดเองเมื่อค่าใช้จ่ายรอบนั้นถึง --budget-usd (ค่าเริ่มต้น 0.20))
 python scripts/eot-bench.py --grid
-python scripts/eot-bench.py --decision
+python scripts/eot-bench.py --decision text,audio,both --budget-usd 0.20
 python scripts/test-eot-bench.py
 python scripts/test-turn-onset.py
 

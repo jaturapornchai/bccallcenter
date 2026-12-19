@@ -26,13 +26,16 @@ from __future__ import annotations
 
 import argparse
 import ast
+import base64
 import bisect
 import datetime as dt
+import io
 import json
 import math
 import os
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -219,7 +222,7 @@ def real_turns(events: list, t0: float, caller: list, agent: list) -> list[dict]
 
 
 # ---------------------------------------------------------------- replay
-def simulate(caller: list, policy: tuple, text_at, answer_window: float) -> list[dict]:
+def simulate(caller: list, policy: tuple, text_at, answer_window: float, sid: str = "", x16=None) -> list[dict]:
     """determine_pause() on the recorded caller channel: a turn ends once the silence after a word reaches the
     policy's pause. policy = (shortest pause it ever uses, pause_for(lazy text getter)); a gap shorter than the
     shortest pause cannot end the turn, so its words are never decoded."""
@@ -230,7 +233,7 @@ def simulate(caller: list, policy: tuple, text_at, answer_window: float) -> list
         while True:
             end = caller[j][1]
             nxt = caller[j + 1][0] if j + 1 < len(caller) else math.inf
-            pause = pause_for(lambda s=start, e=end: text_at(s, e)) if nxt - end >= min_pause else math.inf
+            pause = pause_for(Turn(start, end, text_at, sid, x16)) if nxt - end >= min_pause else math.inf
             if nxt - end >= pause:
                 decision = end + pause
                 rows.append({
@@ -272,14 +275,14 @@ def with_turn_done(end_kind, p_done, hi: float, lo: float, question: float, open
         kind = end_kind(t)
         if kind != "open":
             return question if kind == "question" else incomplete
-        p = p_done(t)
+        p = p_done(text)
         if p is None:
             return open_
         return question if p >= hi else incomplete if p <= lo else open_
     return question, pause_for
 
 
-def make_policies(rules: dict, grid: bool, p_done=None) -> dict:
+def make_policies(rules: dict, grid: bool, p_done=None, modes=("text",)) -> dict:
     """baseline = the live phone rule; fixed-* = one pause for every turn (the speed/cut trade-off curve);
     thai3-Q-O-I = the turn-end kinds, a grid of them with --grid; d2-HI-LO = thai3 + Gemini Decision 2 (--decision)."""
     base, slow = C.SIP_PAUSE_SILENCE_S, C.SIP_INCOMPLETE_PAUSE_S
@@ -293,10 +296,12 @@ def make_policies(rules: dict, grid: bool, p_done=None) -> dict:
         combos |= {(q, o, slow) for q in (0.45, 0.55) for o in (0.7, 0.8, 0.9, 1.0, 1.1)}
     for q, o, i in sorted(combos):
         policies[f"thai3-{q:.2f}-{o:.2f}-{i:.2f}"] = thai3(end_kind, q, o, i)
-    if p_done:
+    for mode in modes if p_done else ():
+        ask = lambda turn, mode=mode: p_done(turn, mode)  # noqa: E731
         for hi in (0.8, 0.9, 0.95):
             for lo in (0.0, 0.05, 0.15):
-                policies[f"d2-{hi:.2f}-{lo:.2f}"] = with_turn_done(end_kind, p_done, hi, lo, *configured)
+                name = f"d2{'' if mode == 'text' else '-' + mode}-{hi:.2f}-{lo:.2f}"
+                policies[name] = with_turn_done(end_kind, ask, hi, lo, *configured)
     return policies
 
 
@@ -335,34 +340,83 @@ TURN_DONE_QUESTION = {"done": {
                      "should answer now?"),
     "criteria": {"true_description": "finished: a complete question or request, the agent should answer now",
                  "false_description": "not finished: the caller is mid-sentence, listing, or about to say more"}}}
+TURN_DONE_VOICE_QUESTION = {"done": TURN_DONE_QUESTION["done"] | {
+    "instructions": ("This is the voice of a Thai caller on a support line for accounting software, up to the moment "
+                     "they paused (with their live speech-to-text when given). Has the caller finished what they "
+                     "wanted to say, so the agent should answer now?")}}
 LONG_NUMBER_RE = re.compile(r"[0-9๐-๙](?:[ -]?[0-9๐-๙]){6,}")  # 7+ digits: phone/ID numbers, not prices
+USD_PER_M_INPUT_TOKENS = 0.10  # gemini-decision-2 paid tier; output tokens are free (Gemini API model page, 2026-12)
+CLIP_S, CLIP_TAIL_S = 4.0, 0.25  # voice sent: the turn's last 4 s, plus the 0.25 s of pause a live request would have
+
+
+class Turn:
+    """One candidate turn end a pause policy is asked about. Calling it gives the caller's live partial (decoded only
+    when asked); clip() gives their voice up to CLIP_TAIL_S into the pause, as much as a live request would have."""
+
+    def __init__(self, start: float, end: float, text_at, sid: str = "", x16=None) -> None:
+        self.start, self.end, self.text_at, self.sid, self.x16 = start, end, text_at, sid, x16
+
+    def __call__(self) -> str:
+        return self.text_at(self.start, self.end)
+
+    @property
+    def key(self) -> str:
+        return f"{self.sid}|{self.start:.2f}|{self.end:.2f}"
+
+    def clip(self) -> np.ndarray:
+        return self.x16[int(max(self.start - 0.1, self.end - CLIP_S) * SR16):int((self.end + CLIP_TAIL_S) * SR16)]
 
 
 class TurnDone:
-    """Gemini Decision 2's probability that a Thai partial is a finished turn (Decisions API), cached on disk."""
+    """Gemini Decision 2's probability that a Thai caller finished their turn (Decisions API), cached on disk.
+    mode "text": the live partial with long numbers masked; "audio": the voice clip; "both": the two together."""
 
-    def __init__(self, cache_path: Path, api_key: str, model: str = "gemini-decision-2") -> None:
-        self.path, self.key, self.model = cache_path, api_key, model
+    def __init__(self, cache_path: Path, api_key: str, budget_usd: float = 0.20, model: str = "gemini-decision-2") -> None:
+        self.path, self.key, self.model, self.budget_usd = cache_path, api_key, model, budget_usd
         self.cache = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
+        self.latency_ms: dict[str, list] = {}  # mode -> round trips of the requests this run made
+        self.tokens, self.lock = 0, threading.Lock()  # input tokens this run paid for (cached answers are free)
+
+    def spent_usd(self) -> float:
+        return self.tokens * USD_PER_M_INPUT_TOKENS / 1e6
 
     @staticmethod
     def masked(text: str) -> str:
         """Phone-number-like digit runs never leave the machine."""
         return LONG_NUMBER_RE.sub("<เลข>", (text or "").strip())
 
-    def ask(self, text: str) -> float:
-        body = json.dumps({"model": self.model, "input": text, "questions": TURN_DONE_QUESTION}).encode()
+    def payload(self, turn: Turn, mode: str):
+        text = self.masked(turn())
+        if mode == "text":
+            return text or None
+        buf = io.BytesIO()
+        sf.write(buf, turn.clip(), SR16, format="WAV", subtype="PCM_16")
+        voice = {"type": "audio", "data": base64.b64encode(buf.getvalue()).decode(), "mime_type": "audio/wav"}
+        return [{"type": "text", "text": f"Live speech-to-text so far: {text}\n"}, voice] if mode == "both" and text else [voice]
+
+    def ask(self, payload, mode: str = "text") -> float:
+        if self.spent_usd() >= self.budget_usd:
+            raise SystemExit(f"stopped: Decisions API spend reached the --budget-usd {self.budget_usd} cap "
+                             f"({self.tokens} input tokens); answers so far stay cached")
+        question = TURN_DONE_QUESTION if mode == "text" else TURN_DONE_VOICE_QUESTION
+        body = json.dumps({"model": self.model, "input": payload, "questions": question}).encode()
         req = urllib.request.Request(DECISION_URL, body, {"x-goog-api-key": self.key, "Content-Type": "application/json"})
         for wait in (1, 4, 16, None):
+            t0 = time.perf_counter()
             try:
-                with urllib.request.urlopen(req, timeout=15) as r:
-                    return float(json.load(r)["answers"]["done"]["noul"])
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    out = json.load(r)
+                with self.lock:
+                    self.tokens += int(out.get("usage", {}).get("total_input_tokens", 0))
+                self.latency_ms.setdefault(mode, []).append((time.perf_counter() - t0) * 1000)
+                return float(out["answers"]["done"]["noul"])
             except urllib.error.HTTPError as e:
                 if e.code != 429 or wait is None:
                     raise
                 time.sleep(wait)
 
     def prefetch(self, texts, workers: int = 4) -> None:
+        """Text mode only: the partials replay already decoded, asked in parallel."""
         todo = sorted({self.masked(t) for t in texts} - {""} - self.cache.keys())
         try:
             with ThreadPoolExecutor(workers) as pool:
@@ -371,12 +425,15 @@ class TurnDone:
         finally:
             self.save()
 
-    def __call__(self, text: str):
-        """None when there are no words to judge (the rule-based kind decides then)."""
-        t = self.masked(text)
-        if t and t not in self.cache:
-            self.cache[t] = self.ask(t)
-        return self.cache[t] if t else None
+    def __call__(self, turn: Turn, mode: str = "text"):
+        """None when there is nothing to judge (the rule-based kind decides then)."""
+        key = self.masked(turn()) if mode == "text" else f"{mode}|{turn.key}"
+        if key and key not in self.cache:
+            payload = self.payload(turn, mode)
+            if payload is None:
+                return None
+            self.cache[key] = self.ask(payload, mode)
+        return self.cache[key] if key else None
 
     def save(self) -> None:
         self.path.write_text(json.dumps(self.cache, ensure_ascii=False), encoding="utf-8")
@@ -436,7 +493,8 @@ def run_call(sid, t0, wav, calls, used, policies, live, window) -> tuple[list, d
     if sip:
         real = real_turns(calls[sip]["events"], t0, caller, agent)
         used.add(sip)
-    sims = {name: simulate(caller, pol, lambda a, b: live.get(sid, x16, a, b), window) for name, pol in policies.items()}
+    text_at = lambda a, b: live.get(sid, x16, a, b)  # noqa: E731
+    sims = {name: simulate(caller, pol, text_at, window, sid, x16) for name, pol in policies.items()}
     for row in real + [r for rows in sims.values() for r in rows]:
         row["session"] = sid
     return real, sims
@@ -453,9 +511,12 @@ def main() -> None:
     ap.add_argument("--threads", type=int, default=2, help="OpenThai CPU threads (live calls keep the rest)")
     ap.add_argument("--force", action="store_true", help="run even while a call is active")
     ap.add_argument("--grid", action="store_true", help="replay a grid of thai3 pauses, not just the configured one")
-    ap.add_argument("--decision", action="store_true",
-                    help="also replay thai3 + Gemini Decision 2 (sends the cached partials, long numbers masked, "
-                         "to the Decisions API with GEMINI_LIVE_API_KEY)")
+    ap.add_argument("--budget-usd", type=float, default=0.20,
+                    help="stop once this run's Decisions API calls cost this much (cached answers are free)")
+    ap.add_argument("--decision", nargs="?", const="text", default="",
+                    help="also replay thai3 + Gemini Decision 2 for these inputs, comma-separated: text (the partial, "
+                         "long numbers masked), audio (the caller's last 4 s of voice), both; sent to the Decisions "
+                         "API with GEMINI_LIVE_API_KEY")
     args = ap.parse_args()
     if not args.force and not system_idle():
         sys.exit("a call is active; rerun when the line is idle (or --force)")
@@ -465,28 +526,38 @@ def main() -> None:
         calls = parse_log(f)
     wavs = sorted(REC_DIR.glob("*.wav"))[: args.limit or None]
     live, used, p_done = LiveText(OUT_DIR / "text_cache.json", args.threads), set(), None
-    if args.decision:
+    modes = [m for m in args.decision.split(",") if m]
+    if not set(modes) <= {"text", "audio", "both"}:
+        sys.exit(f"--decision takes text, audio, both; got {args.decision}")
+    if modes:
         if not os.environ.get("GEMINI_LIVE_API_KEY"):
             sys.exit("--decision needs GEMINI_LIVE_API_KEY (.env.local)")
-        p_done = TurnDone(OUT_DIR / "decision_cache.json", os.environ["GEMINI_LIVE_API_KEY"])
-        p_done.prefetch(live.cache.values())  # the partials replay already decoded, asked in parallel
-    policies = make_policies(load_live_rules(), args.grid, p_done)
+        p_done = TurnDone(OUT_DIR / "decision_cache.json", os.environ["GEMINI_LIVE_API_KEY"], args.budget_usd)
+        if "text" in modes:
+            p_done.prefetch(live.cache.values())
+    policies = make_policies(load_live_rules(), args.grid, p_done, modes)
     real_all, sim_all, fid_real, skipped = [], {p: [] for p in policies}, [], []
-    for wav in wavs:
-        sid = wav.stem
-        try:
-            real, sims = run_call(sid, int(sid.split("-")[0]) / 1000.0, wav, calls, used, policies, live, args.answer_window)
-        except (ValueError, OSError) as e:
-            skipped.append(f"{sid}: {e}")
-            continue
-        real_all += real
-        if real:
-            fid_real.append(fidelity(real, sims["baseline"]))
-        for name, rows in sims.items():
-            sim_all[name] += rows
-    live.save()
-    if p_done:
-        p_done.save()
+    try:
+        for wav in wavs:
+            sid = wav.stem
+            try:
+                real, sims = run_call(sid, int(sid.split("-")[0]) / 1000.0, wav, calls, used, policies, live, args.answer_window)
+            except (ValueError, OSError) as e:
+                skipped.append(f"{sid}: {e}")
+                continue
+            real_all += real
+            if real:
+                fid_real.append(fidelity(real, sims["baseline"]))
+            for name, rows in sims.items():
+                sim_all[name] += rows
+    finally:  # a run stopped by the budget cap keeps every answer it paid for
+        live.save()
+        if p_done:
+            p_done.save()
+            print(f"Decisions API this run: {p_done.tokens} input tokens = ${p_done.spent_usd():.4f} "
+                  f"(cap ${p_done.budget_usd})")
+            for mode, ms in p_done.latency_ms.items():
+                print(f"Decisions API round trip ({mode}, {len(ms)} requests): p50 {pct(ms, 0.5)} ms, p90 {pct(ms, 0.9)} ms")
     report(real_all, sim_all, fid_real, skipped, [w.stem for w in wavs], args.answer_window)
 
 
