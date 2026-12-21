@@ -151,23 +151,58 @@ def load_ear23_stt(live):
 
 _MULTI_STT = None
 _MULTI_STT_LOCK = threading.Lock()
+_FINAL_STT_DEVICE = "none"
+
+
+def _is_cuda_oom_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(tok in msg for tok in ("cuda", "cublas", "cudnn", "out of memory", "oom", "device-side", "no kernel image"))
+
+
+def _load_final_stt_cpu():
+    """Load Thai-specialized Typhoon Whisper Turbo CT2 on CPU (int8, 0 GPU VRAM) as CUDA/OOM fallback."""
+    global _FINAL_STT_DEVICE
+    if os.path.isdir(C.FINAL_STT_MODEL_DIR) and "typhoon" in C.FINAL_STT_MODEL.lower():
+        m = WhisperModel(C.FINAL_STT_MODEL_DIR, device="cpu", compute_type="int8", cpu_threads=C.STT_THREADS)
+    else:
+        try:
+            m = WhisperModel(C.FINAL_STT_MODEL, device="cpu", compute_type="int8", cpu_threads=C.STT_THREADS, local_files_only=True)
+        except Exception:
+            try:
+                m = WhisperModel(C.FINAL_STT_MODEL, device="cpu", compute_type="int8", cpu_threads=C.STT_THREADS)
+            except Exception:
+                m = WhisperModel(C.FINAL_STT_MODEL_DIR, device="cpu", compute_type="int8", cpu_threads=C.STT_THREADS)
+    _FINAL_STT_DEVICE = "cpu-fallback"
+    return m
 
 
 def load_final_stt():
     """Load Thai-specialized Typhoon Whisper Turbo CT2 on GPU (2.3% CER on Thai phone calls).
-    Falls back to HF FINAL_STT_MODEL if the local CT2 directory is absent."""
+    Falls back to HF FINAL_STT_MODEL if the local CT2 directory is absent, and to CPU int8 on CUDA/OOM error."""
+    global _FINAL_STT_DEVICE
     if not C.HAS_CUDA:
+        _FINAL_STT_DEVICE = "none"
         return None
-    if os.path.isdir(C.FINAL_STT_MODEL_DIR) and "typhoon" in C.FINAL_STT_MODEL.lower():
-        return WhisperModel(C.FINAL_STT_MODEL_DIR, device="cuda", compute_type=C.FINAL_STT_COMPUTE_TYPE)
     try:
-        return WhisperModel(C.FINAL_STT_MODEL, device="cuda", compute_type=C.FINAL_STT_COMPUTE_TYPE, local_files_only=True)
-    except Exception:
+        if os.path.isdir(C.FINAL_STT_MODEL_DIR) and "typhoon" in C.FINAL_STT_MODEL.lower():
+            m = WhisperModel(C.FINAL_STT_MODEL_DIR, device="cuda", compute_type=C.FINAL_STT_COMPUTE_TYPE)
+            _FINAL_STT_DEVICE = "gpu"
+            return m
         try:
-            return WhisperModel(C.FINAL_STT_MODEL, device="cuda", compute_type=C.FINAL_STT_COMPUTE_TYPE)
+            m = WhisperModel(C.FINAL_STT_MODEL, device="cuda", compute_type=C.FINAL_STT_COMPUTE_TYPE, local_files_only=True)
         except Exception:
-            log.warning("Fallback to local FINAL_STT_MODEL_DIR: %s", C.FINAL_STT_MODEL_DIR)
-            return WhisperModel(C.FINAL_STT_MODEL_DIR, device="cuda", compute_type=C.FINAL_STT_COMPUTE_TYPE)
+            try:
+                m = WhisperModel(C.FINAL_STT_MODEL, device="cuda", compute_type=C.FINAL_STT_COMPUTE_TYPE)
+            except Exception:
+                log.warning("Fallback to local FINAL_STT_MODEL_DIR: %s", C.FINAL_STT_MODEL_DIR)
+                m = WhisperModel(C.FINAL_STT_MODEL_DIR, device="cuda", compute_type=C.FINAL_STT_COMPUTE_TYPE)
+        _FINAL_STT_DEVICE = "gpu"
+        return m
+    except Exception as e:
+        if _is_cuda_oom_error(e):
+            log.warning("Typhoon final STT CUDA load failed (%s); falling back to CPU int8 (0 GPU VRAM)", e)
+            return _load_final_stt_cpu()
+        raise
 
 
 def get_multi_stt():
@@ -4990,6 +5025,7 @@ async def remind_loop(stream):
 
 
 def warm_up():
+    global final_stt
     t0 = time.perf_counter()
     stt.transcribe(np.zeros(16000, dtype=np.float32))
     for runner in EAR23_STT or ():  # silence is skipped before the model, a faint hum runs each session once
@@ -4997,8 +5033,17 @@ def warm_up():
     if final_stt is not None:  # no VAD filter: the model itself runs once
         # a few tokens at one temperature: on silence the default fallback temperatures made up ~245 chars over 56-63 s
         # (3 of 3 runs on 2026-12-19), holding the GPU and the restart for a minute
-        list(final_stt.transcribe(np.zeros(16000, dtype=np.float32), language="th", beam_size=1, temperature=0.0,
-                                  max_new_tokens=4, without_timestamps=True, condition_on_previous_text=False)[0])
+        try:
+            list(final_stt.transcribe(np.zeros(16000, dtype=np.float32), language="th", beam_size=1, temperature=0.0,
+                                      max_new_tokens=4, without_timestamps=True, condition_on_previous_text=False)[0])
+        except Exception as e:
+            if _FINAL_STT_DEVICE == "gpu" and _is_cuda_oom_error(e):
+                log.warning("Typhoon final STT CUDA warm-up failed (%s); switching to CPU int8 (0 GPU VRAM)", e)
+                final_stt = _load_final_stt_cpu()
+                list(final_stt.transcribe(np.zeros(16000, dtype=np.float32), language="th", beam_size=1, temperature=0.0,
+                                          max_new_tokens=4, without_timestamps=True, condition_on_previous_text=False)[0])
+            else:
+                raise
     # same system prompt + tools as real calls: DeepSeek caches that prefix and the connection stays open
     hello = [{"role": "system", "content": C.SYSTEM_PROMPT}, {"role": "user", "content": "สวัสดี"}]
     list(llm_tokens(hello, [], TOOL_SPECS))
@@ -5940,9 +5985,10 @@ if __name__ == "__main__":
         if isinstance(tts, tuple) and tts[0] == "elevenlabs"
         else f"{C.TTS_MODEL} ({C.DEVICE})"
     )
-    log.info("STT=%s (gpu %s, final words) + %s (cpu-onnx, live) BOSS=%s JUDGE=%s TTS=%s", C.FINAL_STT_MODEL,
-             C.FINAL_STT_COMPUTE_TYPE, C.STT_MODEL, C.DEEPSEEK_MODEL, C.JUDGE_MODEL, tts_label)
     warm_up()
+    stt_compute = "int8" if _FINAL_STT_DEVICE == "cpu-fallback" else C.FINAL_STT_COMPUTE_TYPE
+    log.info("STT=%s (%s %s, final words) + %s (cpu-onnx, live) BOSS=%s JUDGE=%s TTS=%s", C.FINAL_STT_MODEL,
+             _FINAL_STT_DEVICE, stt_compute, C.STT_MODEL, C.DEEPSEEK_MODEL, C.JUDGE_MODEL, tts_label)
     if C.PUBLIC_SSH:
         threading.Thread(target=tunnel, daemon=True).start()
     asyncio.run(serve())
