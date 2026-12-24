@@ -58,8 +58,25 @@ class OpenThaiASR:
         opts.intra_op_num_threads = intra_threads or min(8, os.cpu_count() or 4)
         opts.inter_op_num_threads = 1
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        self._enc = ort.InferenceSession(os.path.join(model_dir, "encoder.onnx"), opts, providers=["CPUExecutionProvider"])
-        self._dec = ort.InferenceSession(os.path.join(model_dir, "decoder_joint.onnx"), opts, providers=["CPUExecutionProvider"])
+        use_arena = os.environ.get("STT_ORT_MEM_ARENA", "false").strip().lower() in ("1", "true", "yes", "on")
+        opts.enable_cpu_mem_arena = use_arena
+        opts.enable_mem_pattern = use_arena
+        enc_path = next(
+            (os.path.join(model_dir, name) for name in ("encoder.onnx", "encoder.int8.onnx") if os.path.isfile(os.path.join(model_dir, name))),
+            None,
+        )
+        if not enc_path:
+            raise FileNotFoundError(f"No encoder.onnx or encoder.int8.onnx found in {model_dir}")
+        dec_path = next(
+            (os.path.join(model_dir, name) for name in ("decoder_joint.onnx", "decoder_joint.int8.onnx") if os.path.isfile(os.path.join(model_dir, name))),
+            None,
+        )
+        if not dec_path:
+            raise FileNotFoundError(f"No decoder_joint.onnx or decoder_joint.int8.onnx found in {model_dir}")
+        self.encoder_path = enc_path
+        self.decoder_path = dec_path
+        self._enc = ort.InferenceSession(enc_path, opts, providers=["CPUExecutionProvider"])
+        self._dec = ort.InferenceSession(dec_path, opts, providers=["CPUExecutionProvider"])
         self._lock = threading.Lock()
 
     def log_mel(self, audio_16k: np.ndarray) -> np.ndarray:

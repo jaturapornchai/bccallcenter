@@ -57,8 +57,6 @@ from scipy.signal import butter, resample_poly, sosfilt, sosfiltfilt
 
 warnings.filterwarnings("ignore", category=SyntaxWarning, module=r"f5_tts_th.*")
 from f5_tts_th.normalize import normalize_text  # noqa: E402  (digits and signs to Thai words: the one part of f5_tts_th still used)
-from omnivoice import OmniVoice  # noqa: E402
-from omnivoice.models.omnivoice import OmniVoiceGenerationConfig  # noqa: E402
 
 from brain_mirror import BrainVaultMirror, LocalBrainClient  # noqa: E402
 import config as C  # noqa: E402
@@ -1235,6 +1233,7 @@ def _say_numbers(text):
 
 def _load_omnivoice():
     """Load local OmniVoice Thai with the cloned reference voice (GPU when available)."""
+    from omnivoice import OmniVoice  # lazy import: saves ~157 MiB WS / ~917 MiB Private when using cloud TTS
     kw = dict(device_map="cuda:0" if C.HAS_CUDA else "cpu", dtype=torch.float16 if C.HAS_CUDA else torch.float32)
     try:
         model = OmniVoice.from_pretrained(C.TTS_MODEL, local_files_only=True, **kw)  # no network at start once it is cached
@@ -1543,6 +1542,7 @@ def _tts_silence():
 
 def _omnivoice_speak(model, voice, norm, lang):
     """One phrase from local OmniVoice, trimmed to its speech and levelled; None when it produced no audio."""
+    from omnivoice.models.omnivoice import OmniVoiceGenerationConfig
     # Balanced diffusion steps on phone (14 steps: crisp Thai articulation).
     steps = C.SIP_TTS_STEP if ("on_phone" in globals() and on_phone()) else C.TTS_STEP
     for _ in range(3):
@@ -5053,6 +5053,9 @@ def warm_up():
     })
     log.info("warm-up done in %.1fs (%d pre-rendered fillers, ElevenLabs level from %d phrases)", time.perf_counter() - t0,
              len(FILLERS), len(_EL_SPEECH_RMS))
+    gc.collect()
+    if C.HAS_CUDA:
+        torch.cuda.empty_cache()
 
 
 class BargeInReplyOnPause(ReplyOnPause):
@@ -5971,7 +5974,7 @@ if __name__ == "__main__":
     os.makedirs(C.DOCS_DIR, exist_ok=True)
     os.makedirs(C.SESSIONS_DIR, exist_ok=True)
     stt = load_stt()
-    EAR23_STT = load_ear23_stt(stt)
+    EAR23_STT = load_ear23_stt(stt) if C.EAR23_DUAL_SESSION else None
     final_stt = load_final_stt()
     if not C.DEEPSEEK_API_KEY:
         raise SystemExit("OLLAMA_API_KEY is not set: put it in .env.local (J.A.R.V.I.S uses Ollama Cloud)")
@@ -5987,8 +5990,10 @@ if __name__ == "__main__":
     )
     warm_up()
     stt_compute = "int8" if _FINAL_STT_DEVICE == "cpu-fallback" else C.FINAL_STT_COMPUTE_TYPE
-    log.info("STT=%s (%s %s, final words) + %s (cpu-onnx, live) BOSS=%s JUDGE=%s TTS=%s", C.FINAL_STT_MODEL,
-             _FINAL_STT_DEVICE, stt_compute, C.STT_MODEL, C.DEEPSEEK_MODEL, C.JUDGE_MODEL, tts_label)
+    openthai_prec = "int8" if os.path.basename(getattr(stt, "encoder_path", "")).endswith(".int8.onnx") else "fp32"
+    log.info("STT=%s (%s %s, final words) + %s (cpu-onnx %s, dual_session=%s, live) BOSS=%s JUDGE=%s TTS=%s",
+             C.FINAL_STT_MODEL, _FINAL_STT_DEVICE, stt_compute, C.STT_MODEL, openthai_prec,
+             bool(EAR23_STT), C.DEEPSEEK_MODEL, C.JUDGE_MODEL, tts_label)
     if C.PUBLIC_SSH:
         threading.Thread(target=tunnel, daemon=True).start()
     asyncio.run(serve())

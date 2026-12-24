@@ -40,6 +40,8 @@ STT_MODEL = os.environ.get("STT_MODEL", "iapp/OpenThai2.0-ASR-Streaming-ONNX")
 STT_MODEL_DIR = os.environ.get("STT_MODEL_DIR", os.path.join(BASE_DIR, "models", "openthai2_asr_fp32"))
 STT_LANGUAGE = os.environ.get("STT_LANGUAGE", "th-mix")
 STT_THREADS = int(os.environ.get("STT_THREADS", "4"))  # 4 threads/job avoids oversubscription across 10-15+ concurrent calls on 24-core CPU
+# Default single ONNX session (batched B=2) saves ~2.5 GB RAM; set EAR23_DUAL_SESSION=1 to run Ear 2/3 on two separate sessions.
+EAR23_DUAL_SESSION = os.environ.get("EAR23_DUAL_SESSION", "false").strip().lower() in ("1", "true", "yes", "on")
 STT_VAD_PARAMS = dict(min_silence_duration_ms=400)  # Silero VAD gate used by voiced() before barge-in/turn checks
 # Dual-Mode STT:
 # - Thai calls (GPU): Typhoon Whisper Turbo CT2 (2.3% CER on Thai 8kHz phone calls; never hallucinates Thai as English)

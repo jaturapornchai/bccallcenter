@@ -390,6 +390,8 @@ def test_warm_up_runs_every_stt_model_without_long_whisper_decode():
         "stt": Ear("live"), "EAR23_STT": (Ear("th-TH"), Ear("th-mix")), "final_stt": Ear("whisper"),
         "llm_tokens": lambda *a: iter(()), "TOOL_SPECS": [], "FILLERS": {}, "FILLER_TEXT": {},
         "_WARMUP_FILLER_KEYS": (), "speak": lambda *a, **k: b"", "_EL_SPEECH_RMS": (),
+        "gc": types.SimpleNamespace(collect=lambda: 0),
+        "torch": types.SimpleNamespace(cuda=types.SimpleNamespace(empty_cache=lambda: None)),
     })
     scope["warm_up"]()
     sessions = {name: has_sound for name, has_sound, _ in heard if name in ("th-TH", "th-mix")}
@@ -1743,11 +1745,92 @@ def test_cloud_tts_failure_falls_back_to_local_voice():
     assert state["cloud_calls"] == 0 and state["local_calls"] == 1
 
 
+def test_ears23_none_uses_batched_b2_session():
+    class QuietWhisper:
+        def transcribe(self, *args, **kwargs):
+            return [], types.SimpleNamespace(language="th", language_probability=0.9)
+
+    called = {"dual": 0}
+
+    class SingleSession:
+        def transcribe_dual_prompts(self, data):
+            called["dual"] += 1
+            return "ราคาเท่าไหร่ครับ", "ราคาเท่าไร"
+
+    scope = load_symbols(
+        {
+            "EAR1_GPU_POOL", "EAR23_CPU_POOL", "_STT_STUTTER_3_RE", "_STT_STUTTER_2X3_RE",
+            "_has_stt_stutter", "_choose_triple_ear", "transcribe_final",
+            "CORE_MULTI_LANGS", "LANG_NAMES", "LANG_SURE_PROB",
+            "_detect_explicit_lang_switch", "_detect_script_lang", "_clearly_spoken_lang",
+            "_is_lang_confirm_yes", "_is_lang_confirm_no", "BC_STT_PROMPT",
+        },
+        extra_scope={
+            "_EAR1_GPU_SEM": threading.Semaphore(1),
+            "to16k": lambda a: a[1],
+            "call_id": lambda: "sip-1-test",
+            "on_phone": lambda: True,
+            "CALL_LANG": {"sip-1-test": "th"},
+            "CALL_LAST_STT_LANG": {},
+            "PENDING_LANG_CONFIRM": {},
+            "LAST_ALT_HEARD": {},
+            "final_stt": QuietWhisper(),
+            "get_multi_stt": lambda: None,
+            "stt": SingleSession(),
+            "EAR23_STT": None,
+            "masked": lambda s: s,
+        },
+    )
+    txt = scope["transcribe_final"]((SR, np.ones(1600, dtype=np.float32)))
+    assert called["dual"] == 1, f"expected transcribe_dual_prompts() called once when EAR23_STT is None, got {called}"
+    assert txt == "ราคาเท่าไหร่ครับ", f"expected th-TH result, got {txt!r}"
+
+
+def test_omnivoice_lazy_imported():
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    top_bad = []
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("omnivoice"):
+            top_bad.append(node.module)
+        elif isinstance(node, ast.Import) and any(a.name.startswith("omnivoice") for a in node.names):
+            top_bad.append([a.name for a in node.names])
+    assert not top_bad, f"omnivoice must be lazy-imported inside functions, not at module top-level: {top_bad}"
+
+
+def test_openthai_autodetects_int8_encoder():
+    import openthai_asr
+
+    seen = []
+
+    class FakeSession:
+        def __init__(self, path, opts, providers):
+            seen.append((os.path.basename(path), opts.enable_cpu_mem_arena, opts.enable_mem_pattern))
+
+    orig_session = openthai_asr.ort.InferenceSession
+    orig_env = os.environ.pop("STT_ORT_MEM_ARENA", None)
+    try:
+        openthai_asr.ort.InferenceSession = FakeSession
+        with tempfile.TemporaryDirectory() as td:
+            for name in ("encoder.int8.onnx", "decoder_joint.onnx", "tokens.txt"):
+                (Path(td) / name).write_text("", encoding="utf-8")
+            asr = openthai_asr.OpenThaiASR(td, lang="th-mix", intra_threads=1)
+            assert os.path.basename(asr.encoder_path) == "encoder.int8.onnx"
+            assert os.path.basename(asr.decoder_path) == "decoder_joint.onnx"
+            assert seen == [("encoder.int8.onnx", False, False), ("decoder_joint.onnx", False, False)], seen
+    finally:
+        openthai_asr.ort.InferenceSession = orig_session
+        if orig_env is not None:
+            os.environ["STT_ORT_MEM_ARENA"] = orig_env
+
+
 TESTS = [
     test_caller_name_rejects_connectors_and_accepts_real_names,
     test_stt_stutter_detector_and_ear2_fallback,
     test_ear1_gpu_busy_fast_fails_without_domino_timeout,
     test_ears23_run_at_once_on_their_own_sessions,
+    test_ears23_none_uses_batched_b2_session,
+    test_omnivoice_lazy_imported,
+    test_openthai_autodetects_int8_encoder,
     test_warm_up_runs_every_stt_model_without_long_whisper_decode,
     test_level_pieces_join_into_one_pass_over_the_phrase,
     test_stream_bot_out_plays_elevenlabs_pieces_before_the_phrase_is_done,
